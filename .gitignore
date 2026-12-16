@@ -1,0 +1,35 @@
+# Local build trees and downloaded dependencies
+/build/
+/build-*/
+/cmake-build-*/
+/_deps/
+/JUCE/
+/CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+CMakeInstall.cmake
+cmake_install.cmake
+compile_commands.json
+*.vst3/
+*.dll
+*.so
+*.dylib
+*.obj
+*.o
+*.pdb
+*.sln
+*.vcxproj*
+*.xcodeproj/
+.vs/
+.DS_Store
+Thumbs.db
+# Personal or generated project media / presets
+*.rpp
+*.rpp-bak
+*.reapeaks
+*.mskit
+*.wav
+*.aif
+*.aiff
+*.mp3
+*.flac

@@ -1,0 +1,47 @@
+cmake_minimum_required(VERSION 3.22)
+project(MultiSamplomaticV4 VERSION 5.0.0)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+include(FetchContent)
+FetchContent_Declare(JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG 8.0.6
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(JUCE)
+
+juce_add_plugin(MultiSamplomaticV4
+    COMPANY_NAME "Subject Audio"
+    BUNDLE_ID "com.openaudiotools.multisamplomatic.v4alpha3"
+    PLUGIN_MANUFACTURER_CODE OAtl
+    PLUGIN_CODE Msv6
+    FORMATS VST3
+    PRODUCT_NAME "MultiSamplomatic V5"
+    IS_SYNTH TRUE
+    NEEDS_MIDI_INPUT TRUE
+    NEEDS_MIDI_OUTPUT FALSE
+    IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+    COPY_PLUGIN_AFTER_BUILD FALSE)
+
+juce_generate_juce_header(MultiSamplomaticV4)
+target_sources(MultiSamplomaticV4 PRIVATE
+    Source/PluginProcessor.cpp
+    Source/PluginProcessor.h
+    Source/PluginEditor.cpp
+    Source/PluginEditor.h)
+
+target_compile_definitions(MultiSamplomaticV4 PUBLIC
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_USE_MP3AUDIOFORMAT=1)
+
+target_link_libraries(MultiSamplomaticV4 PRIVATE
+    juce::juce_audio_utils
+    juce::juce_audio_formats
+    juce::juce_dsp
+    PUBLIC juce::juce_recommended_config_flags
+           juce::juce_recommended_lto_flags
+           juce::juce_recommended_warning_flags)

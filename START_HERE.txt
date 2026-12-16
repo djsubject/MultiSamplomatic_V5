@@ -1,0 +1,24 @@
+MULTISAMPLOMATIC V5 | SUBJECT AUDIO | RELEASE 1
+
+Windows x64: extract this entire folder, then run BUILD_WINDOWS.bat.
+CMake, Git and Visual Studio with the Desktop development with C++ workload are required.
+For Visual Studio 2022 or 2026, see docs/BUILD.md for explicit commands.
+
+The compiled bundle will be:
+  build\MultiSamplomaticV4_artefacts\Release\VST3\MultiSamplomatic V5.vst3
+
+Close REAPER before replacing an installed build. Back up your previous complete VST3 bundle
+outside all scanned VST3 folders. Only keep one installed copy with this plug-in identity.
+Copy the entire .vst3 bundle (not only its inner binary) to your VST3 folder and rescan.
+
+See docs/BUILD.md for macOS and Linux build guidance.
+See docs/MultiSamplomatic_V5_Release_1_User_Manual.pdf for the full manual.
+See docs/REAPER_BRIDGE.md for optional Windows REAPER integration.
+
+Release 1 preserves the tested V5 Beta 2A C++ source, Lua scripts and CMake configuration.
+The product is still MultiSamplomatic V5, version 5.0.0, vendor Subject Audio.
+The legacy internal codes, paths and build target are intentional for compatibility.
+There are no changes to sound generation, plug-in state, host parameters or GUI layout.
+
+This is a source package, not a compiled plug-in. Test the release build in project copies
+before replacing your working version. macOS/Linux builds and bridge portability are unverified.

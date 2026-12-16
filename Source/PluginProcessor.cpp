@@ -1,0 +1,1246 @@
+#include "PluginProcessor.h"
+#include <cmath>
+#include <algorithm>
+#include "PluginEditor.h"
+
+
+
+namespace
+{
+// One shared atomic value for MIDI, host automation, state and DSP.
+// Host writes do not call back into the host or create undo entries.
+class MasterParameter final : public juce::AudioProcessorParameterWithID
+{
+public:
+    MasterParameter(const juce::String& id, const juce::String& name,
+                    std::atomic<float>& value, bool isPan)
+        : juce::AudioProcessorParameterWithID(juce::ParameterID { id, 1 }, name),
+          target(value), pan(isPan) {}
+    float getValue() const override { const auto v = target.load(); return pan ? (v + 1.0f) * 0.5f : v; }
+    void setValue(float v) override
+    {
+        v = juce::jlimit(0.0f, 1.0f, v);
+        target.store(pan ? 2.0f * v - 1.0f : v);
+    }
+    float getDefaultValue() const override { return pan ? 0.5f : 1.0f; }
+    juce::String getText(float v, int maxLength) const override
+    {
+        juce::String text;
+        if (pan) {
+            const float balance = (2.0f * v - 1.0f) * 100.0f;
+            text = std::abs(balance) < 0.05f ? juce::String("Centre") : juce::String(std::abs(balance), 1) + (balance < 0 ? "% L" : "% R");
+        } else text = juce::String(v * 100.0f, 1) + "%";
+        return maxLength > 0 ? text.substring(0, maxLength) : text;
+    }
+    float getValueForText(const juce::String& input) const override
+    {
+        const auto text = input.trim().toLowerCase();
+        if (pan && (text == "centre" || text == "center")) return 0.5f;
+        float v = text.getFloatValue() / 100.0f;
+        if (pan) {
+            if (text.endsWith("l")) v = -std::abs(v);
+            if (text.endsWith("r")) v = std::abs(v);
+            v = (v + 1.0f) * 0.5f;
+        }
+        return juce::jlimit(0.0f, 1.0f, v);
+    }
+private:
+    std::atomic<float>& target;
+    const bool pan;
+};
+// Slot parameters retain their identity even when sample contents move.
+class SlotVolumeParameter final : public juce::AudioProcessorParameterWithID
+{
+public:
+    SlotVolumeParameter(const juce::String& id, const juce::String& name, std::atomic<float>& value)
+        : juce::AudioProcessorParameterWithID(juce::ParameterID { id, 1 }, name), target(value) {}
+    float getValue() const override { return juce::jlimit(0.0f, 1.0f, target.load() * 0.5f); }
+    void setValue(float v) override { target.store(2.0f * juce::jlimit(0.0f, 1.0f, v)); }
+    float getDefaultValue() const override { return 0.5f; }
+    juce::String getText(float v, int maxLength) const override
+    {
+        auto text = v <= 0.0f ? juce::String("-inf dB") : juce::String(20.0f * std::log10(2.0f * v), 1) + " dB";
+        return maxLength > 0 ? text.substring(0, maxLength) : text;
+    }
+    float getValueForText(const juce::String& input) const override
+    {
+        if (input.trim().toLowerCase().contains("inf")) return 0.0f;
+        return juce::jlimit(0.0f, 1.0f, 0.5f * std::pow(10.0f, input.getFloatValue() / 20.0f));
+    }
+private:
+    std::atomic<float>& target;
+};
+class GlobalFilterParameter final : public juce::AudioProcessorParameterWithID
+{
+public:
+    GlobalFilterParameter(const juce::String& id, const juce::String& name,
+                          std::atomic<float>& value, bool isQ)
+        : juce::AudioProcessorParameterWithID(juce::ParameterID { id, 1 }, name),
+          target(value), q(isQ) {}
+    float normalize(float v) const
+    {
+        return q ? (juce::jlimit(0.1f, 10.0f, v) - 0.1f) / 9.9f
+                 : std::log(juce::jlimit(20.0f, 20000.0f, v) / 20.0f) / std::log(1000.0f);
+    }
+    float physical(float v) const
+    {
+        v = juce::jlimit(0.0f, 1.0f, v);
+        return q ? 0.1f + 9.9f * v : 20.0f * std::pow(1000.0f, v);
+    }
+    float getValue() const override { return normalize(target.load()); }
+    void setValue(float v) override { target.store(physical(v)); }
+    float getDefaultValue() const override { return normalize(q ? 0.707f : 12000.0f); }
+    juce::String getText(float v, int maxLength) const override
+    {
+        auto text = juce::String(physical(v), q ? 3 : 1) + (q ? " Q" : " Hz");
+        return maxLength > 0 ? text.substring(0, maxLength) : text;
+    }
+    float getValueForText(const juce::String& input) const override
+    {
+        auto text = input.trim().toLowerCase();
+        float value = text.getFloatValue();
+        if (!q && text.contains("khz")) value *= 1000.0f;
+        return normalize(value);
+    }
+private:
+    std::atomic<float>& target;
+    const bool q;
+};
+
+}
+
+void MultiSamplomaticAudioProcessor::editMasterFromUI(int target, float value)
+{
+    auto* parameter = target == 1 ? masterVolumeParameter : masterPanParameter;
+    const float normalized = juce::jlimit(0.0f, 1.0f, target == 1 ? value : (value + 1.0f) * 0.5f);
+    parameter->beginChangeGesture();
+    parameter->setValueNotifyingHost(normalized);
+    parameter->endChangeGesture();
+    notifyStateChanged();
+}
+
+void MultiSamplomaticAudioProcessor::editGlobalFilterFromUI(bool resonance, float value)
+{
+    auto* parameter = static_cast<GlobalFilterParameter*>(resonance ? globalQParameter : globalFrequencyParameter);
+    parameter->beginChangeGesture();
+    parameter->setValueNotifyingHost(parameter->normalize(value));
+    parameter->endChangeGesture();
+    notifyStateChanged();
+}
+
+void MultiSamplomaticAudioProcessor::editSlotFilterFromUI(int index, bool resonance, float value)
+{
+    if (index < 0 || index >= numSlots) return;
+    auto* parameter = static_cast<GlobalFilterParameter*>(resonance ? slotQParameters[(size_t)index] : slotFrequencyParameters[(size_t)index]);
+    parameter->beginChangeGesture();
+    parameter->setValueNotifyingHost(parameter->normalize(value));
+    parameter->endChangeGesture();
+}
+
+void MultiSamplomaticAudioProcessor::editSlotMixFromUI(int index, bool pan, float value)
+{
+    if (index < 0 || index >= numSlots) return;
+    auto* parameter = pan ? slotPanParameters[(size_t)index] : slotVolumeParameters[(size_t)index];
+    const float normalized = juce::jlimit(0.0f, 1.0f, pan ? (value + 1.0f) * 0.5f : value * 0.5f);
+    parameter->beginChangeGesture();
+    parameter->setValueNotifyingHost(normalized);
+    parameter->endChangeGesture();
+}
+
+MultiSamplomaticAudioProcessor::MultiSamplomaticAudioProcessor()
+    : AudioProcessor([] {
+    BusesProperties buses;
+    for (int i = 0; i < numOutputs; ++i)
+        buses = buses.withOutput("Output " + juce::String(i + 1),
+            juce::AudioChannelSet::stereo(), true);
+    return buses;
+        }())
+{
+    masterVolumeParameter = new MasterParameter("master_volume", "Master Volume", masterVolume, false);
+    masterPanParameter = new MasterParameter("master_pan", "Master Pan", masterPan, true);
+    addParameter(masterVolumeParameter);
+    addParameter(masterPanParameter);
+    globalFrequencyParameter = new GlobalFilterParameter("global_filter_frequency", "Global Filter Frequency", globalFilterCutoff, false);
+    globalQParameter = new GlobalFilterParameter("global_filter_q", "Global Filter Q", globalFilterResonance, true);
+    addParameter(globalFrequencyParameter);
+    addParameter(globalQParameter);
+    for (int i = 0; i < numSlots; ++i)
+    {
+        const auto number = juce::String(i + 1).paddedLeft('0', 3);
+        auto& slot = slots[(size_t)i];
+        slotVolumeParameters[(size_t)i] = new SlotVolumeParameter("slot_" + number + "_volume", "Slot " + number + " Volume", slot.gain);
+        slotPanParameters[(size_t)i] = new MasterParameter("slot_" + number + "_pan", "Slot " + number + " Pan", slot.pan, true);
+        addParameter(slotVolumeParameters[(size_t)i]);
+        addParameter(slotPanParameters[(size_t)i]);
+        // Register all four parameters together for each fixed slot ID.
+        slotFrequencyParameters[(size_t)i] = new GlobalFilterParameter("slot_" + number + "_filter_frequency", "Slot " + number + " Filter Frequency", slot.filterCutoff, false);
+        slotQParameters[(size_t)i] = new GlobalFilterParameter("slot_" + number + "_filter_q", "Slot " + number + " Filter Q", slot.filterResonance, true);
+        addParameter(slotFrequencyParameters[(size_t)i]);
+        addParameter(slotQParameters[(size_t)i]);
+    }
+    formatManager.registerBasicFormats();
+    for (auto& wheel : pitchWheelValues) wheel.store(8192);
+    for (auto& active : activeSlotVoices) active.store(false);
+    for (int i = 0; i < numSlots; ++i)
+    {
+        slotWasAssigned[(size_t)i].store(false);
+        // Preserve V3's original assignments; use unique notes for every new slot.
+        slots[(size_t)i].midiNote.store(defaultMidiNoteForSlot(i));
+        slots[(size_t)i].lowKey.store(defaultMidiNoteForSlot(i));
+        slots[(size_t)i].highKey.store(defaultMidiNoteForSlot(i));
+        slots[(size_t)i].output.store(0);
+    }
+}
+
+
+MultiSamplomaticAudioProcessor::UndoSnapshot MultiSamplomaticAudioProcessor::makeUndoSnapshot() const
+{
+    UndoSnapshot state;
+    state.laneCount = laneCount.load();
+    state.globalCutoffRange = globalCutoffRange.load(); state.globalResonanceRange = globalResonanceRange.load();
+    state.globalCutoffCC = globalCutoffCC.load(); state.globalResonanceCC = globalResonanceCC.load();
+    state.globalFilterMode = globalFilterMode.load();
+    state.globalFilterEnabled = globalFilterEnabled.load();
+    state.globalFilterType = globalFilterType.load();
+    state.globalFilterCutoff = globalFilterCutoff.load();
+    state.globalFilterResonance = globalFilterResonance.load();
+    state.pitchBendRange = pitchBendRange.load();
+    state.midiFollowSelection = midiFollowSelection.load();
+    for (int i = 0; i < numSlots; ++i)
+    {
+        const auto& source = slots[(size_t)i];
+        auto& dest = state.slots[(size_t)i];
+        dest.sample = std::atomic_load(&source.sample);
+        dest.assigned = slotWasAssigned[(size_t)i].load();
+        dest.oneShot = source.oneShot.load();
+        dest.loop = source.loop.load();
+        dest.loopCrossfadeMs = source.loopCrossfadeMs.load();
+        dest.lowVelocity = source.lowVelocity.load(); dest.highVelocity = source.highVelocity.load();
+        dest.reverse = source.reverse.load(); dest.gain = source.gain.load(); dest.pan = source.pan.load();
+        dest.pitch = source.pitch.load(); dest.bendRange = source.bendRange.load(); dest.output = source.output.load();
+        dest.midiNote = source.midiNote.load(); dest.lowKey = source.lowKey.load(); dest.highKey = source.highKey.load();
+        dest.volumeVelocitySensitivity = source.volumeVelocitySensitivity.load();
+        dest.invertVolumeVelocity = source.invertVolumeVelocity.load();
+        dest.start = source.start.load(); dest.end = source.end.load(); dest.attack = source.attack.load();
+        dest.decay = source.decay.load(); dest.sustain = source.sustain.load(); dest.release = source.release.load();
+        dest.cutoffRange = source.cutoffRange.load(); dest.resonanceRange = source.resonanceRange.load();
+        dest.cutoffCC = source.cutoffCC.load(); dest.resonanceCC = source.resonanceCC.load();
+        dest.filterEnabled = source.filterEnabled.load(); dest.filterCutoff = source.filterCutoff.load();
+        dest.filterResonance = source.filterResonance.load(); dest.filterType = source.filterType.load();
+        dest.polyphony = source.polyphony.load();
+    }
+    return state;
+}
+
+void MultiSamplomaticAudioProcessor::restoreUndoSnapshot(const UndoSnapshot& state)
+{
+    if (state.masterTarget != 0)
+    {
+        editMasterFromUI(state.masterTarget, state.masterValue);
+        return;
+    }
+    {
+    // Slot indices are used by live voices. Synchronise structural changes
+    // with processBlock and stop voices whose source is being replaced.
+    const juce::ScopedLock lock(getCallbackLock());
+    for (int i = 0; i < numSlots; ++i)
+    {
+        if (std::atomic_load(&slots[(size_t)i].sample) != state.slots[(size_t)i].sample)
+        {
+            for (auto& voice : voices)
+                if (voice.slot == i) voice.active = false;
+            activeSlotVoices[(size_t)i].store(false);
+            if (pendingAuditionSlot.load() == i) pendingAuditionSlot.store(-1);
+            if (heldAuditionSlot.load() == i) heldAuditionSlot.store(-1);
+            if (lastMidiTriggeredSlot.load() == i) lastMidiTriggeredSlot.store(-1);
+        }
+    }
+    for (int i = 0; i < numSlots; ++i)
+    {
+        auto& dest = slots[(size_t)i];
+        const auto& source = state.slots[(size_t)i];
+        std::atomic_store(&dest.sample, source.sample);
+        slotWasAssigned[(size_t)i].store(source.assigned);
+        dest.oneShot.store(source.oneShot);
+        dest.loop.store(source.loop && !source.oneShot);
+        dest.loopCrossfadeMs.store(source.loopCrossfadeMs);
+        dest.lowVelocity.store(source.lowVelocity); dest.highVelocity.store(source.highVelocity);
+        dest.reverse.store(source.reverse); dest.gain.store(source.gain); dest.pan.store(source.pan);
+        dest.pitch.store(source.pitch); dest.bendRange.store(source.bendRange); dest.output.store(source.output);
+        dest.midiNote.store(source.midiNote); dest.lowKey.store(source.lowKey); dest.highKey.store(source.highKey);
+        dest.volumeVelocitySensitivity.store(source.volumeVelocitySensitivity);
+        dest.invertVolumeVelocity.store(source.invertVolumeVelocity);
+        dest.start.store(source.start); dest.end.store(source.end); dest.attack.store(source.attack);
+        dest.decay.store(source.decay); dest.sustain.store(source.sustain); dest.release.store(source.release);
+        dest.cutoffRange.store(source.cutoffRange); dest.resonanceRange.store(source.resonanceRange);
+        dest.cutoffCC.store(source.cutoffCC); dest.resonanceCC.store(source.resonanceCC);
+        dest.filterEnabled.store(source.filterEnabled); dest.filterCutoff.store(source.filterCutoff);
+        dest.filterResonance.store(source.filterResonance); dest.filterType.store(source.filterType);
+        dest.polyphony.store(source.polyphony);
+    }
+    laneCount.store(state.laneCount);
+    globalCutoffRange.store(state.globalCutoffRange); globalResonanceRange.store(state.globalResonanceRange);
+    globalCutoffCC.store(state.globalCutoffCC); globalResonanceCC.store(state.globalResonanceCC);
+    globalFilterMode.store(state.globalFilterMode); globalFilterEnabled.store(state.globalFilterEnabled);
+    globalFilterType.store(state.globalFilterType); globalFilterCutoff.store(state.globalFilterCutoff);
+    globalFilterResonance.store(state.globalFilterResonance); pitchBendRange.store(state.pitchBendRange);
+    midiFollowSelection.store(state.midiFollowSelection);
+    }
+    notifyStateChanged();
+}
+
+int MultiSamplomaticAudioProcessor::duplicateZone(int source, int low, int root, int high, int vlo, int vhi)
+{
+    if (source < 0 || source >= numSlots || low < 0 || low > root || root > high || high > 127
+        || vlo < 1 || vlo > vhi || vhi > 127) return -1;
+    auto state = makeUndoSnapshot();
+    if (!state.slots[(size_t)source].sample) return -1;
+    int dest = -1;
+    for (int i = 0; i < numSlots; ++i)
+        if (!state.slots[(size_t)i].sample) { dest = i; break; }
+    if (dest < 0) return -1;
+    auto& copy = state.slots[(size_t)dest];
+    copy = state.slots[(size_t)source];
+    copy.assigned = true;
+    copy.lowKey = low; copy.midiNote = root; copy.highKey = high;
+    copy.lowVelocity = vlo; copy.highVelocity = vhi;
+    state.laneCount = juce::jmax(state.laneCount, juce::jmin(numSlots, dest + 2));
+    recordUndoState();
+    restoreUndoSnapshot(state);
+    pruneUndoHistoryMemory();
+    return dest;
+}
+
+bool MultiSamplomaticAudioProcessor::deleteSlots(const std::array<bool, numSlots>& remove)
+{
+    auto state = makeUndoSnapshot();
+    const int count = juce::jlimit(1, numSlots, state.laneCount);
+    int write = 0;
+    bool changed = false;
+    for (int read = 0; read < count; ++read)
+    {
+        if (remove[(size_t)read]) { changed = true; continue; }
+        if (write != read) state.slots[(size_t)write] = state.slots[(size_t)read];
+        ++write;
+    }
+    if (!changed) return false;
+    // Keep cleared lanes, but ensure a fresh spare lane at the end.
+    int visible = write;
+    if (visible == 0 || state.slots[(size_t)(visible - 1)].assigned
+        || state.slots[(size_t)(visible - 1)].sample)
+        visible = juce::jmin(numSlots, visible + 1);
+    if (write == count - 1 && visible == count && remove[(size_t)(count - 1)]
+        && !slotWasAssigned[(size_t)(count - 1)].load()
+        && !std::atomic_load(&slots[(size_t)(count - 1)].sample)) return false;
+    for (int i = write; i < numSlots; ++i)
+    {
+        auto& slot = state.slots[(size_t)i];
+        slot = SlotSnapshot{};
+        slot.midiNote = slot.lowKey = slot.highKey = defaultMidiNoteForSlot(i);
+    }
+    state.laneCount = juce::jmax(1, visible);
+    recordUndoState();
+    restoreUndoSnapshot(state);
+    pruneUndoHistoryMemory();
+    return true;
+}
+
+void MultiSamplomaticAudioProcessor::pruneUndoHistoryMemory()
+{
+    auto retainedBytes = [this]() -> size_t
+    {
+        std::unordered_set<const SampleData*> liveSamples;
+        std::unordered_set<const SampleData*> retainedSamples;
+        for (const auto& slot : slots)
+        {
+            auto sample = std::atomic_load(&slot.sample);
+            if (sample) liveSamples.insert(sample.get());
+        }
+        auto collect = [&](const std::deque<UndoSnapshot>& history)
+        {
+            for (const auto& state : history)
+                for (const auto& slot : state.slots)
+                    if (slot.sample && liveSamples.find(slot.sample.get()) == liveSamples.end())
+                        retainedSamples.insert(slot.sample.get());
+        };
+        collect(undoHistory);
+        collect(redoHistory);
+        size_t bytes = 0;
+        for (const auto* sample : retainedSamples)
+            bytes += (size_t)sample->audio.getNumChannels() * (size_t)sample->audio.getNumSamples() * sizeof(float);
+        return bytes;
+    };
+
+    while (retainedBytes() > maxUndoRetainedAudioBytes && (!undoHistory.empty() || !redoHistory.empty()))
+    {
+        // Discard the oldest available history first; the newest actions remain useful.
+        if (!undoHistory.empty()) undoHistory.pop_front();
+        else redoHistory.pop_front();
+    }
+}
+
+void MultiSamplomaticAudioProcessor::recordUndoState()
+{
+    undoHistory.push_back(makeUndoSnapshot());
+    while (undoHistory.size() > maxUndoSteps) undoHistory.pop_front();
+    redoHistory.clear();
+    pruneUndoHistoryMemory();
+}
+
+void MultiSamplomaticAudioProcessor::recordMasterUndoState(int target)
+{
+    UndoSnapshot state;
+    state.masterTarget = target;
+    state.masterValue = (target == 1 ? masterVolume : masterPan).load();
+    undoHistory.push_back(std::move(state));
+    while (undoHistory.size() > maxUndoSteps) undoHistory.pop_front();
+    redoHistory.clear();
+    pruneUndoHistoryMemory();
+}
+
+bool MultiSamplomaticAudioProcessor::undo()
+{
+    if (undoHistory.empty()) return false;
+    if (undoHistory.back().masterTarget != 0)
+    {
+        UndoSnapshot state; state.masterTarget = undoHistory.back().masterTarget;
+        state.masterValue = (state.masterTarget == 1 ? masterVolume : masterPan).load();
+        redoHistory.push_back(std::move(state));
+    }
+    else redoHistory.push_back(makeUndoSnapshot());
+    while (redoHistory.size() > maxUndoSteps) redoHistory.pop_front();
+    auto previous = std::move(undoHistory.back());
+    undoHistory.pop_back();
+    restoreUndoSnapshot(previous);
+    pruneUndoHistoryMemory();
+    return true;
+}
+
+bool MultiSamplomaticAudioProcessor::redo()
+{
+    if (redoHistory.empty()) return false;
+    if (redoHistory.back().masterTarget != 0)
+    {
+        UndoSnapshot state; state.masterTarget = redoHistory.back().masterTarget;
+        state.masterValue = (state.masterTarget == 1 ? masterVolume : masterPan).load();
+        undoHistory.push_back(std::move(state));
+    }
+    else undoHistory.push_back(makeUndoSnapshot());
+    while (undoHistory.size() > maxUndoSteps) undoHistory.pop_front();
+    auto next = std::move(redoHistory.back());
+    redoHistory.pop_back();
+    restoreUndoSnapshot(next);
+    pruneUndoHistoryMemory();
+    return true;
+}
+
+void MultiSamplomaticAudioProcessor::prepareToPlay(double sampleRate, int)
+{
+    currentSampleRate = sampleRate;
+    smoothedMasterGain = masterVolume.load() * masterVolume.load();
+    smoothedMasterPan = masterPan.load();
+    for (auto& v : voices) v = {};
+    for (auto& key : heldMidiKeys) key.store(0);
+    heldKeyboardNote.store(-1);
+    lastKeyboardRequest = 0;
+    keyboardRequest.store(0);
+    pendingAuditionSlot.store(-1);
+    heldAuditionSlot.store(-1);
+}
+
+bool MultiSamplomaticAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
+{
+    if (layouts.inputBuses.size() != 0 || layouts.outputBuses.size() != numOutputs)
+        return false;
+    for (const auto& bus : layouts.outputBuses)
+        if (bus != juce::AudioChannelSet::stereo()) return false;
+    return true;
+}
+
+bool MultiSamplomaticAudioProcessor::loadSample(int index, const juce::File& file)
+{
+    if (index < 0 || index >= numSlots || !file.existsAsFile()) return false;
+    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
+    if (reader == nullptr || reader->lengthInSamples <= 0) return false;
+
+    auto data = std::make_shared<SampleData>();
+    data->audio.setSize((int) juce::jmin((unsigned int) 2, reader->numChannels),
+                        (int) reader->lengthInSamples);
+    // Reject files that open but fail during decoding (including compressed formats).
+    if (!reader->read(&data->audio, 0, (int) reader->lengthInSamples, 0, true, true))
+        return false;
+    data->sourceRate = reader->sampleRate;
+    data->path = file.getFullPathName();
+    std::atomic_store(&slots[(size_t)index].sample, std::shared_ptr<const SampleData>(data));
+    slotWasAssigned[(size_t)index].store(true);
+    // Always expose one empty lane after the highest loaded slot.
+    laneCount.store(juce::jmax(laneCount.load(), juce::jmin(numSlots, index + 2)));
+    return true;
+}
+
+
+void MultiSamplomaticAudioProcessor::assignNextAvailableKey(int index)
+{
+    if (index < 0 || index >= numSlots) return;
+    auto& target = slots[(size_t)index];
+    const int preferred = defaultMidiNoteForSlot(index);
+    for (int offset = 0; offset < 128; ++offset)
+    {
+        const int candidate = (preferred + offset) % 128;
+        bool occupied = false;
+        for (int other = 0; other < numSlots; ++other)
+        {
+            if (other == index) continue;
+            const auto otherSample = std::atomic_load(&slots[(size_t)other].sample);
+            if (otherSample == nullptr || otherSample->audio.getNumSamples() == 0) continue;
+            if (candidate >= slots[(size_t)other].lowKey.load()
+                && candidate <= slots[(size_t)other].highKey.load())
+            {
+                occupied = true;
+                break;
+            }
+        }
+        if (!occupied)
+        {
+            target.midiNote.store(candidate);
+            target.lowKey.store(candidate);
+            target.highKey.store(candidate);
+            return;
+        }
+    }
+    // All 128 notes are already covered by loaded zones. Preserve the slot's
+    // original default mapping rather than silently altering another sample.
+    target.midiNote.store(preferred);
+    target.lowKey.store(preferred);
+    target.highKey.store(preferred);
+}
+
+bool MultiSamplomaticAudioProcessor::importSampleWithTrim(int index, const juce::File& file, double startSeconds, double endSeconds)
+{
+    if (index < 0 || index >= numSlots || startSeconds < 0.0 || endSeconds <= startSeconds)
+        return false;
+    const bool wasPreviouslyAssigned = hasSlotBeenAssigned(index);
+    if (!loadSample(index, file))
+        return false;
+
+    const auto sample = std::atomic_load(&slots[(size_t)index].sample);
+    if (sample == nullptr || sample->audio.getNumSamples() <= 0 || sample->sourceRate <= 0.0)
+        return false;
+
+    const double sourceDuration = (double)sample->audio.getNumSamples() / sample->sourceRate;
+    if (sourceDuration <= 0.0 || startSeconds >= sourceDuration)
+        return false;
+
+    const float start = (float)juce::jlimit(0.0, 0.9999, startSeconds / sourceDuration);
+    const float end = (float)juce::jlimit((double)start + 0.0001, 1.0, endSeconds / sourceDuration);
+    if (end <= start) return false;
+
+    slots[(size_t)index].start.store(start);
+    slots[(size_t)index].end.store(end);
+    if (!wasPreviouslyAssigned) assignNextAvailableKey(index);
+    notifyStateChanged();
+    return true;
+}
+
+bool MultiSamplomaticAudioProcessor::requestAudition(int index)
+{
+    if (index < 0 || index >= numSlots) return false;
+    auto sample = std::atomic_load(&slots[(size_t)index].sample);
+    if (sample == nullptr || sample->audio.getNumSamples() == 0) return false;
+    heldAuditionSlot.store(index);
+    pendingAuditionSlot.store(index);
+    return true;
+}
+
+void MultiSamplomaticAudioProcessor::clearSample(int index)
+{
+    if (index < 0 || index >= numSlots)
+        return;
+
+    auto& slot = slots[(size_t)index];
+    std::atomic_store(&slot.sample, std::shared_ptr<const SampleData>{});
+
+    // Clearing removes the audio and resets sample-specific sound controls.
+    // Instrument mapping, output, polyphony and bend range stay with the lane.
+    slot.reverse.store(false);
+    slot.oneShot.store(false);
+    slot.loop.store(false);
+    slot.loopCrossfadeMs.store(0.0f);
+    slot.gain.store(1.0f);
+    slot.pan.store(0.0f);
+    slot.pitch.store(0.0f);
+    // Keep ROOT/LOW/HIGH, output, per-slot polyphony and bend range so a
+    // cleared lane can be refilled without losing its instrument placement.
+    slot.start.store(0.0f);
+    slot.end.store(1.0f);
+    slot.volumeVelocitySensitivity.store(1.0f);
+    slot.invertVolumeVelocity.store(false);
+    slot.attack.store(0.005f);
+    slot.decay.store(0.080f);
+    slot.sustain.store(0.85f);
+    slot.release.store(0.120f);
+    slot.filterEnabled.store(false);
+    slot.filterCutoff.store(12000.0f);
+    slot.filterResonance.store(0.707f);
+    slot.filterType.store(0);
+}
+
+juce::String MultiSamplomaticAudioProcessor::getSampleName(int i) const
+{
+    auto s = std::atomic_load(&getSlot(i).sample);
+    return s == nullptr ? juce::String("Empty") : juce::File(s->path).getFileName();
+}
+
+juce::String MultiSamplomaticAudioProcessor::getSamplePath(int i) const
+{
+    auto s = std::atomic_load(&getSlot(i).sample);
+    return s == nullptr ? juce::String{} : s->path;
+}
+
+void MultiSamplomaticAudioProcessor::startVoice(int slotIndex, float velocity, int midiChannel, int triggeredNote, bool keyboardVoice, bool auditionVoice)
+{
+    auto sample = std::atomic_load(&slots[(size_t)slotIndex].sample);
+    if (sample == nullptr || sample->audio.getNumSamples() == 0) return;
+
+    const auto& slot = slots[(size_t)slotIndex];
+    const int voiceLimit = juce::jlimit(1, (int)voices.size(), slot.polyphony.load());
+    int activeForSlot = 0;
+    Voice* oldestForSlot = nullptr;
+    Voice* oldestOverall = nullptr;
+    Voice* freeVoice = nullptr;
+    for (auto& v : voices)
+    {
+        if (v.active)
+        {
+            if (oldestOverall == nullptr || v.age < oldestOverall->age)
+                oldestOverall = &v;
+            if (v.slot == slotIndex)
+            {
+                ++activeForSlot;
+                if (oldestForSlot == nullptr || v.age < oldestForSlot->age)
+                    oldestForSlot = &v;
+            }
+        }
+        else if (freeVoice == nullptr)
+            freeVoice = &v;
+    }
+
+    // Each sample slot has its own voice limit. When that slot reaches its
+    // limit, the oldest voice from that same slot is immediately replaced.
+    // If the shared 64-voice engine is full, steal the globally oldest voice.
+    Voice* chosen = nullptr;
+    if (activeForSlot >= voiceLimit)
+        chosen = oldestForSlot;
+    else if (freeVoice != nullptr)
+        chosen = freeVoice;
+    else
+        chosen = oldestOverall;
+    if (chosen == nullptr) return;
+
+    const auto reverse = slot.reverse.load();
+    const auto start = juce::jlimit(0.0f, 0.9999f, slot.start.load());
+    const auto end = juce::jlimit(start + 0.0001f, 1.0f, slot.end.load());
+    const auto first = (double) sample->audio.getNumSamples() * start;
+    const auto last = (double) sample->audio.getNumSamples() * end;
+    *chosen = {};
+    chosen->active = true;
+    chosen->smoothedGain = slot.gain.load();
+    chosen->smoothedPan = slot.pan.load();
+    chosen->slot = slotIndex;
+    chosen->position = reverse ? last - 1.0 : first;
+    if (slot.loop.load() && !slot.oneShot.load())
+    {
+        const int total = sample->audio.getNumSamples();
+        const int lo = juce::jlimit(0, total - 1, (int)(total * start));
+        const int hi = juce::jlimit(lo + 1, total, (int)(total * end));
+        chosen->position = reverse ? hi - 1.0 : (double)lo;
+    }
+    const int rootKey = juce::jlimit(0, 127, slot.midiNote.load());
+    const int noteOffset = triggeredNote >= 0 ? triggeredNote - rootKey : 0;
+    chosen->baseIncrement = (sample->sourceRate / currentSampleRate) * std::pow(2.0, ((double)slot.pitch.load() + noteOffset) / 12.0);
+    chosen->increment = chosen->baseIncrement * (reverse ? -1.0 : 1.0);
+    chosen->midiChannel = juce::jlimit(1, 16, midiChannel);
+    chosen->triggeredNote = triggeredNote;
+    chosen->keyboardVoice = keyboardVoice;
+    chosen->auditionVoice = auditionVoice;
+    const int wheelValue = pitchWheelValues[(size_t)(chosen->midiChannel - 1)].load();
+    const double slotBendRange = (double)juce::jlimit(0.0f, 24.0f, slot.bendRange.load());
+    const double initialBend = ((double)wheelValue - 8192.0) / 8192.0 * slotBendRange;
+    chosen->increment *= std::pow(2.0, initialBend / 12.0);
+    chosen->filterTick = 0;
+    chosen->cachedCutoff = -1.0f; chosen->cachedResonance = -1.0f;
+    chosen->z1L = chosen->z2L = chosen->z1R = chosen->z2R = 0.0f;
+    chosen->age = ++ageCounter;
+    chosen->velocity = juce::jlimit(0.0f, 1.0f, velocity);
+    chosen->envelope = 0.0f;
+    chosen->stage = 1;
+}
+
+void MultiSamplomaticAudioProcessor::releaseVoicesForNote(int note, int midiChannel, bool keyboardVoice)
+{
+    for (auto& v : voices)
+        if (v.active && v.slot >= 0 && !v.auditionVoice && v.triggeredNote == note && v.midiChannel == midiChannel && v.keyboardVoice == keyboardVoice && v.stage != 4
+            && !slots[(size_t)v.slot].oneShot.load())
+        {
+            const float seconds = juce::jmax(0.001f, slots[(size_t)v.slot].release.load());
+            v.releaseStep = v.envelope / (seconds * (float)currentSampleRate);
+            v.stage = 4;
+        }
+}
+
+void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    buffer.clear();
+    for (auto& active : activeSlotVoices) active.store(false, std::memory_order_relaxed);
+
+    // GUI audition requests are handed safely to the audio thread. The preview
+    // uses the slot's normal trim, reverse, gain, pan, ADSR and output settings.
+    const int auditionSlot = pendingAuditionSlot.exchange(-1);
+    const int heldAudition = heldAuditionSlot.load();
+    const auto releasePreview = [this](Voice& v)
+    {
+        if (v.active && v.auditionVoice && v.slot >= 0 && v.stage != 4
+            && !slots[(size_t)v.slot].oneShot.load())
+        {
+            const float seconds = juce::jmax(0.001f, slots[(size_t)v.slot].release.load());
+            v.releaseStep = v.envelope / (seconds * (float)currentSampleRate);
+            v.stage = 4;
+        }
+    };
+    for (auto& v : voices)
+        if (v.auditionVoice && (auditionSlot >= 0 || v.slot != heldAudition))
+            releasePreview(v);
+    if (auditionSlot >= 0 && auditionSlot < numSlots)
+    {
+        startVoice(auditionSlot, 1.0f, 1, -1, false, true);
+        if (heldAudition != auditionSlot)
+            for (auto& v : voices)
+                if (v.slot == auditionSlot) releasePreview(v);
+    }
+
+    const int request = keyboardRequest.load();
+    if (request != lastKeyboardRequest)
+    {
+        if (lastKeyboardRequest > 0) releaseVoicesForNote((lastKeyboardRequest - 1) / 128, 1, true);
+        lastKeyboardRequest = request;
+        const int note = request > 0 ? (request - 1) / 128 : -1;
+        heldKeyboardNote.store(note);
+        if (note >= 0 && note < 128)
+        {
+            const int velocity = (request - 1) % 128;
+            for (int i = 0; i < numSlots; ++i)
+            {
+                const auto& s = slots[(size_t)i];
+                if (note >= s.lowKey.load() && note <= s.highKey.load()
+                    && velocity >= s.lowVelocity.load() && velocity <= s.highVelocity.load())
+                    startVoice(i, velocity / 127.0f, 1, note, true);
+            }
+        }
+    }
+
+    // Apply the current range to held notes as soon as the user changes it.
+    for (auto& v : voices)
+        if (v.active && v.slot >= 0)
+        {
+            const int wheel = pitchWheelValues[(size_t)(v.midiChannel - 1)].load();
+            const double slotBendRange = (double)juce::jlimit(0.0f, 24.0f, slots[(size_t)v.slot].bendRange.load());
+            const double bend = ((double)wheel - 8192.0) / 8192.0 * slotBendRange;
+            v.increment = v.baseIncrement * std::pow(2.0, bend / 12.0) * (slots[(size_t)v.slot].reverse.load() ? -1.0 : 1.0);
+        }
+
+    const float masterSmooth = 1.0f - std::exp(-1.0f / (0.015f * (float)currentSampleRate));
+    auto event = midi.begin();
+    auto eventEnd = midi.end();
+    for (int n = 0; n < buffer.getNumSamples(); ++n)
+    {
+        while (event != eventEnd && (*event).samplePosition == n)
+        {
+            const auto message = (*event).getMessage();
+            if (message.isNoteOn())
+            {
+                const int note = message.getNoteNumber();
+                const float velocity = message.getFloatVelocity();
+                const int midiVelocity = message.getVelocity();
+                const int channel = message.getChannel();
+                heldMidiKeys[(size_t)note].fetch_or(1u << (channel - 1));
+                for (int i = 0; i < numSlots; ++i)
+                    if (note >= slots[(size_t)i].lowKey.load() && note <= slots[(size_t)i].highKey.load()
+                        && midiVelocity >= slots[(size_t)i].lowVelocity.load()
+                        && midiVelocity <= slots[(size_t)i].highVelocity.load())
+                    {
+                        const auto sampleForSlot = std::atomic_load(&slots[(size_t)i].sample);
+                        if (sampleForSlot != nullptr && sampleForSlot->audio.getNumSamples() > 0)
+                        {
+                            startVoice(i, velocity, channel, note);
+                            lastMidiTriggeredSlot.store(i);
+                            midiTriggerSerial.fetch_add(1);
+                        }
+                    }
+            }
+            else if (message.isPitchWheel())
+            {
+                const int channel = message.getChannel();
+                const int wheel = message.getPitchWheelValue();
+                if (channel >= 1 && channel <= 16) pitchWheelValues[(size_t)(channel - 1)].store(wheel);
+                for (auto& v : voices)
+                    if (v.active && v.midiChannel == channel && v.slot >= 0)
+                    {
+                        const double slotBendRange = (double)juce::jlimit(0.0f, 24.0f, slots[(size_t)v.slot].bendRange.load());
+                        const double bend = ((double)wheel - 8192.0) / 8192.0 * slotBendRange;
+                        const double bendRatio = std::pow(2.0, bend / 12.0);
+                        v.increment = v.baseIncrement * bendRatio * (slots[(size_t)v.slot].reverse.load() ? -1.0 : 1.0);
+                    }
+            }
+            else if (message.isNoteOff())
+            {
+                heldMidiKeys[(size_t)message.getNoteNumber()].fetch_and(~(1u << (message.getChannel() - 1)));
+                releaseVoicesForNote(message.getNoteNumber(), message.getChannel());
+            }
+            else if (message.isAllNotesOff() || message.isAllSoundOff())
+            {
+                for (auto& key : heldMidiKeys) key.store(0);
+                keyboardRequest.store(0); lastKeyboardRequest = 0; heldKeyboardNote.store(-1);
+                pendingAuditionSlot.store(-1); heldAuditionSlot.store(-1);
+                for (auto& v : voices) if (v.active) { v.stage = 4; v.releaseStep = v.envelope / (0.01f * (float)currentSampleRate); }
+            }
+            else if (message.isController() && message.getControllerNumber() < 120)
+            {
+                const int cc = message.getControllerNumber();
+                const float t = message.getControllerValue() / 127.0f;
+                if (cc != 7 && cc != 10) { lastFilterCC.store(cc); filterCCSerial.fetch_add(1); }
+                ccValues[(size_t)cc].store(message.getControllerValue());
+                bool changed = false;
+                if (cc == 7 && masterVolume.exchange(t) != t) changed = true;
+                if (cc == 10) {
+                    const int v = message.getControllerValue();
+                    const float pan = (v - 64) / (v < 64 ? 64.0f : 63.0f);
+                    if (masterPan.exchange(pan) != pan) changed = true;
+                }
+                auto apply = [&](auto& target, const auto& assignment, const auto& range, bool resonance) {
+                    if (assignment.load() != cc) return;
+                    const int packed = range.load();
+                    const float lo = (packed % 101) / 100.0f, hi = (packed / 101) / 100.0f;
+                    const float x = lo + (hi-lo)*t;
+                    const float value = resonance ? 0.1f + 9.9f*x : 20.0f*std::pow(1000.0f,x);
+                    if (target.exchange(value) != value) changed = true;
+                };
+                apply(globalFilterCutoff, globalCutoffCC, globalCutoffRange, false);
+                apply(globalFilterResonance, globalResonanceCC, globalResonanceRange, true);
+                for (auto& slot : slots) {
+                    apply(slot.filterCutoff, slot.cutoffCC, slot.cutoffRange, false);
+                    apply(slot.filterResonance, slot.resonanceCC, slot.resonanceRange, true);
+                }
+                if (changed) filterChangeSerial.fetch_add(1);
+            }
+            ++event;
+        }
+
+        const float master = masterVolume.load();
+        smoothedMasterGain += masterSmooth * (master * master - smoothedMasterGain);
+        smoothedMasterPan += masterSmooth * (masterPan.load() - smoothedMasterPan);
+        const float masterL = smoothedMasterGain * (1.0f - juce::jmax(0.0f, smoothedMasterPan));
+        const float masterR = smoothedMasterGain * (1.0f + juce::jmin(0.0f, smoothedMasterPan));
+        for (auto& voice : voices)
+        {
+            if (!voice.active || voice.slot < 0) continue;
+            const int si = voice.slot;
+            auto sample = std::atomic_load(&slots[(size_t)si].sample);
+            if (sample == nullptr) { voice.active = false; continue; }
+            auto& slot = slots[(size_t)si];
+            const int out = juce::jlimit(0, numOutputs - 1, slot.output.load());
+            auto output = getBusBuffer(buffer, false, out);
+            const int total = sample->audio.getNumSamples();
+            // Respect the slot's trim range in both playback directions.
+            // Forward playback must stop at END; reverse playback must stop at START.
+            const float trimStart = juce::jlimit(0.0f, 0.9999f, slot.start.load());
+            const float trimEnd = juce::jlimit(trimStart + 0.0001f, 1.0f, slot.end.load());
+            const int firstSample = juce::jlimit(0, total - 1, (int)(total * trimStart));
+            const int lastSampleExclusive = juce::jlimit(firstSample + 1, total, (int)(total * trimEnd));
+            const bool looping = slot.loop.load() && !slot.oneShot.load();
+            const bool reversePlayback = slot.reverse.load();
+            const double length = lastSampleExclusive - firstSample;
+            const double fade = looping ? std::min(length * 0.5, sample->sourceRate * 0.001 * slot.loopCrossfadeMs.load()) : 0.0;
+            const bool crossfading = fade >= 1.0 && length >= 4.0;
+            double phase = reversePlayback ? lastSampleExclusive - 1.0 - voice.position : voice.position - firstSample;
+            if (crossfading)
+            {
+                const double period = length - fade;
+                if (phase >= length) phase = fade + std::fmod(phase - length, period);
+                else if (phase < 0.0) { phase = std::fmod(phase, period); if (phase < 0.0) phase += period; phase += fade; }
+                voice.position = reversePlayback ? lastSampleExclusive - 1.0 - phase : firstSample + phase;
+            }
+            else if (looping && (voice.position < firstSample || voice.position >= lastSampleExclusive))
+            {
+                double offset = std::fmod(voice.position - firstSample, length);
+                if (offset < 0.0) offset += length;
+                voice.position = firstSample + offset;
+                if (voice.position >= lastSampleExclusive) voice.position = firstSample;
+            }
+            const int pos = crossfading ? juce::jlimit(firstSample, lastSampleExclusive - 1, (int)voice.position) : (int)voice.position;
+            // Forward voices stop at END; reverse voices stop below START.
+            if ((!reversePlayback && pos >= lastSampleExclusive)
+                || (reversePlayback && pos < firstSample)
+                || pos < 0 || pos >= total)
+            {
+                voice.active = false;
+                continue;
+            }
+
+            const float attack = juce::jmax(0.001f, slot.attack.load());
+            const float decay = juce::jmax(0.001f, slot.decay.load());
+            switch (voice.stage)
+            {
+                case 1:
+                    voice.envelope += 1.0f / (attack * (float)currentSampleRate);
+                    if (voice.envelope >= 1.0f) { voice.envelope = 1.0f; voice.stage = 2; }
+                    break;
+                case 2:
+                    voice.envelope -= (1.0f - slot.sustain.load()) / (decay * (float)currentSampleRate);
+                    if (voice.envelope <= slot.sustain.load()) { voice.envelope = slot.sustain.load(); voice.stage = 3; }
+                    break;
+                case 4:
+                    voice.envelope -= voice.releaseStep;
+                    if (voice.envelope <= 0.0f) { voice.active = false; continue; }
+                    break;
+                default: break;
+            }
+
+            voice.smoothedGain += masterSmooth * (slot.gain.load() - voice.smoothedGain);
+            voice.smoothedPan += masterSmooth * (slot.pan.load() - voice.smoothedPan);
+            const float sensitivity = slot.volumeVelocitySensitivity.load();
+            const float response = slot.invertVolumeVelocity.load()
+                ? juce::jlimit(0.0f, 1.0f, 128.0f / 127.0f - voice.velocity) : voice.velocity;
+            const float velocityGain = sensitivity == 1.0f ? response : 1.0f - sensitivity * (1.0f - response);
+            const float gain = voice.smoothedGain * velocityGain * voice.envelope;
+            const float pan = juce::jlimit(-1.0f, 1.0f, voice.smoothedPan);
+            const float leftGain = gain * (pan > 0.0f ? 1.0f - pan : 1.0f);
+            const float rightGain = gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
+            float l = sample->audio.getSample(0, pos);
+            float r = sample->audio.getNumChannels() > 1 ? sample->audio.getSample(1, pos) : l;
+            if (crossfading)
+            {
+                auto read = [&](int channel, double p) {
+                    const double index = juce::jlimit((double)firstSample, (double)(lastSampleExclusive - 1), reversePlayback ? lastSampleExclusive - 1.0 - p : firstSample + p);
+                    const int i = (int)index;
+                    const int j = juce::jmin(i + 1, lastSampleExclusive - 1);
+                    const float t = (float)(index - i);
+                    return sample->audio.getSample(channel, i) * (1.0f - t) + sample->audio.getSample(channel, j) * t;
+                };
+                const double incoming = phase - (length - fade);
+                const float mix = (float)juce::jlimit(0.0, 1.0, incoming / fade);
+                auto blend = [&](int channel) { return read(channel, phase) * (1.0f - mix) + read(channel, std::max(0.0, incoming)) * mix; };
+                l = blend(0);
+                r = sample->audio.getNumChannels() > 1 ? blend(1) : l;
+            }
+            const bool useGlobalFilter = globalFilterMode.load();
+            const bool filterOn = useGlobalFilter ? globalFilterEnabled.load() : slot.filterEnabled.load();
+            const int filterType = useGlobalFilter ? globalFilterType.load() : slot.filterType.load();
+            const float requestedCutoff = useGlobalFilter ? globalFilterCutoff.load() : slot.filterCutoff.load();
+            const float requestedResonance = useGlobalFilter ? globalFilterResonance.load() : slot.filterResonance.load();
+            if (filterOn)
+            {
+                const float targetCutoff = juce::jlimit(20.0f, (float)(currentSampleRate * 0.45), requestedCutoff);
+                const float targetQ = juce::jlimit(0.1f, 10.0f, requestedResonance);
+                float cutoff = voice.cachedCutoff, resonance = voice.cachedResonance;
+                if (cutoff < 0.0f || voice.cachedFilterType != filterType) { cutoff = targetCutoff; resonance = targetQ; }
+                else if (++voice.filterTick >= 16) {
+                    voice.filterTick = 0;
+                    const float a = 1.0f - std::exp(-16.0f / (0.015f * (float)currentSampleRate));
+                    cutoff += a * (targetCutoff - cutoff); resonance += a * (targetQ - resonance);
+                    if (std::abs(cutoff - targetCutoff) < 0.1f) cutoff = targetCutoff;
+                    if (std::abs(resonance - targetQ) < 0.0001f) resonance = targetQ;
+                }
+                if (voice.cachedCutoff != cutoff || voice.cachedResonance != resonance || voice.cachedFilterType != filterType)
+                {
+                    const double w = juce::MathConstants<double>::twoPi * cutoff / currentSampleRate;
+                    const double cs = std::cos(w), sn = std::sin(w);
+                    const double alpha = sn / (2.0 * resonance);
+                    const double a0 = 1.0 + alpha;
+                    if (filterType == 1) // RBJ high-pass
+                    {
+                        voice.b0 = (float)((1.0 + cs) * 0.5 / a0);
+                        voice.b1 = (float)(-(1.0 + cs) / a0);
+                        voice.b2 = voice.b0;
+                    }
+                    else // RBJ low-pass
+                    {
+                        voice.b0 = (float)((1.0 - cs) * 0.5 / a0);
+                        voice.b1 = (float)((1.0 - cs) / a0);
+                        voice.b2 = voice.b0;
+                    }
+                    voice.a1 = (float)(-2.0 * cs / a0);
+                    voice.a2 = (float)((1.0 - alpha) / a0);
+                    voice.cachedCutoff = cutoff; voice.cachedResonance = resonance; voice.cachedFilterType = filterType;
+                }
+                const float outL = voice.b0 * l + voice.z1L;
+                voice.z1L = voice.b1 * l - voice.a1 * outL + voice.z2L;
+                voice.z2L = voice.b2 * l - voice.a2 * outL;
+                const float outR = voice.b0 * r + voice.z1R;
+                voice.z1R = voice.b1 * r - voice.a1 * outR + voice.z2R;
+                voice.z2R = voice.b2 * r - voice.a2 * outR;
+                l = outL; r = outR;
+            }
+            output.addSample(0, n, l * leftGain * masterL);
+            output.addSample(1, n, r * rightGain * masterR);
+            voice.position += voice.increment;
+        }
+    }
+    for (const auto& voice : voices)
+        if (voice.active && voice.slot >= 0 && voice.slot < numSlots)
+            activeSlotVoices[(size_t)voice.slot].store(true, std::memory_order_relaxed);
+}
+
+juce::AudioProcessorEditor* MultiSamplomaticAudioProcessor::createEditor()
+{
+    return new MultiSamplomaticAudioProcessorEditor(*this);
+}
+
+MultiSamplomaticAudioProcessor::WaveformView MultiSamplomaticAudioProcessor::getWaveformView(const juce::String& path) const
+{
+    const juce::ScopedLock lock(waveformViewLock);
+    const auto it = waveformViews.find(path);
+    return it == waveformViews.end() ? WaveformView{} : it->second;
+}
+
+void MultiSamplomaticAudioProcessor::rememberWaveformView(const juce::String& path, float start, float width)
+{
+    if (path.isEmpty()) return;
+    {
+        const juce::ScopedLock lock(waveformViewLock);
+        const auto it = waveformViews.find(path);
+        if (it != waveformViews.end() && it->second.start == start && it->second.width == width) return;
+        if (start == 0.0f && width == 1.0f) waveformViews.erase(path);
+        else waveformViews[path] = { start, width };
+    }
+    notifyStateChanged();
+}
+
+void MultiSamplomaticAudioProcessor::getStateInformation(juce::MemoryBlock& dest)
+{
+    juce::XmlElement xml("MULTISAMPL");
+    xml.setAttribute("stateVersion", 9);
+    xml.setAttribute("masterVolume", masterVolume.load());
+    xml.setAttribute("masterPan", masterPan.load());
+    xml.setAttribute("mappingOpen", mappingOpen.load());
+    xml.setAttribute("mappingHeight", mappingHeight.load());
+    xml.setAttribute("mappingSpan", (double)mappingSpan.load());
+    xml.setAttribute("mappingStart", (double)mappingStart.load());
+    xml.setAttribute("mappingFollow", mappingFollow.load());
+    xml.setAttribute("waveformAutoZoom", waveformAutoZoom.load());
+    {
+        const juce::ScopedLock lock(waveformViewLock);
+        for (const auto& entry : waveformViews)
+        {
+            auto* v = xml.createNewChildElement("WAVEFORMVIEW");
+            v->setAttribute("path", entry.first);
+            v->setAttribute("start", (double)entry.second.start);
+            v->setAttribute("width", (double)entry.second.width);
+        }
+    }
+    xml.setAttribute("laneCount", juce::jlimit(1, numSlots, laneCount.load()));
+    for (int i = 0; i < numSlots; ++i)
+    {
+        auto& s = slots[(size_t)i];
+        auto* e = xml.createNewChildElement("SLOT");
+        e->setAttribute("index", i);
+        e->setAttribute("path", getSamplePath(i));
+        e->setAttribute("reverse", s.reverse.load());
+        e->setAttribute("oneShot", s.oneShot.load());
+        e->setAttribute("loop", s.loop.load());
+        e->setAttribute("loopCrossfadeMs", (double)s.loopCrossfadeMs.load());
+        e->setAttribute("lowVelocity", s.lowVelocity.load());
+        e->setAttribute("highVelocity", s.highVelocity.load());
+        e->setAttribute("gain", s.gain.load());
+        e->setAttribute("pan", s.pan.load());
+        e->setAttribute("pitch", s.pitch.load());
+        e->setAttribute("bendRange", s.bendRange.load());
+        e->setAttribute("output", s.output.load());
+        e->setAttribute("note", s.midiNote.load());
+        e->setAttribute("wasAssigned", slotWasAssigned[(size_t)i].load());
+        e->setAttribute("lowKey", s.lowKey.load());
+        e->setAttribute("highKey", s.highKey.load());
+        e->setAttribute("start", s.start.load());
+        e->setAttribute("end", s.end.load());
+        e->setAttribute("volumeVelocitySensitivity", s.volumeVelocitySensitivity.load());
+        e->setAttribute("invertVolumeVelocity", s.invertVolumeVelocity.load());
+        e->setAttribute("attack", s.attack.load());
+        e->setAttribute("decay", s.decay.load());
+        e->setAttribute("sustain", s.sustain.load());
+        e->setAttribute("release", s.release.load());
+        e->setAttribute("cutoffRange", s.cutoffRange.load()); e->setAttribute("resonanceRange", s.resonanceRange.load());
+        e->setAttribute("cutoffCC", s.cutoffCC.load()); e->setAttribute("resonanceCC", s.resonanceCC.load());
+        e->setAttribute("filterEnabled", s.filterEnabled.load());
+        e->setAttribute("filterCutoff", s.filterCutoff.load());
+        e->setAttribute("filterResonance", s.filterResonance.load());
+        e->setAttribute("filterType", s.filterType.load());
+        e->setAttribute("polyphony", s.polyphony.load());
+    }
+    xml.setAttribute("globalCutoffRange", globalCutoffRange.load()); xml.setAttribute("globalResonanceRange", globalResonanceRange.load());
+    xml.setAttribute("globalCutoffCC", globalCutoffCC.load()); xml.setAttribute("globalResonanceCC", globalResonanceCC.load());
+    xml.setAttribute("globalFilterMode", globalFilterMode.load());
+    xml.setAttribute("globalFilterEnabled", globalFilterEnabled.load());
+    xml.setAttribute("globalFilterType", globalFilterType.load());
+    xml.setAttribute("globalFilterCutoff", globalFilterCutoff.load());
+    xml.setAttribute("globalFilterResonance", globalFilterResonance.load());
+    xml.setAttribute("pitchBendRange", pitchBendRange.load());
+    xml.setAttribute("midiFollowSelection", midiFollowSelection.load());
+    copyXmlToBinary(xml, dest);
+}
+
+bool MultiSamplomaticAudioProcessor::saveKitToFile(const juce::File& file) const
+{
+    if (file == juce::File{} || !file.getParentDirectory().exists()) return false;
+    juce::MemoryBlock state;
+    const_cast<MultiSamplomaticAudioProcessor*>(this)->getStateInformation(state);
+    auto xml = getXmlFromBinary(state.getData(), (int)state.getSize());
+    if (xml == nullptr) return false;
+    xml->setAttribute("kitVersion", 7);
+    xml->setAttribute("kitName", file.getFileNameWithoutExtension());
+
+    // Explicitly write the current filter and pitch-bend controls into the kit
+    // XML as well as the normal plug-in state. This keeps kit persistence clear
+    // and robust as the project-state format evolves.
+    xml->setAttribute("globalFilterMode", globalFilterMode.load());
+    xml->setAttribute("globalFilterEnabled", globalFilterEnabled.load());
+    xml->setAttribute("globalFilterType", globalFilterType.load());
+    xml->setAttribute("globalFilterCutoff", globalFilterCutoff.load());
+    xml->setAttribute("globalFilterResonance", globalFilterResonance.load());
+    xml->setAttribute("pitchBendRange", pitchBendRange.load());
+    forEachXmlChildElement(*xml, slotXml)
+    {
+        if (!slotXml->hasTagName("SLOT")) continue;
+        const int index = (int)slotXml->getIntAttribute("index", -1);
+        if (index < 0 || index >= numSlots) continue;
+        const auto& slot = slots[(size_t)index];
+        slotXml->setAttribute("filterEnabled", slot.filterEnabled.load());
+        slotXml->setAttribute("filterCutoff", slot.filterCutoff.load());
+        slotXml->setAttribute("filterResonance", slot.filterResonance.load());
+        slotXml->setAttribute("filterType", slot.filterType.load());
+        slotXml->setAttribute("polyphony", slot.polyphony.load());
+        slotXml->setAttribute("bendRange", slot.bendRange.load());
+    }
+    return file.replaceWithText(xml->toString());
+}
+
+int MultiSamplomaticAudioProcessor::loadKitFromFile(const juce::File& file)
+{
+    if (!file.existsAsFile()) return -1;
+    auto xml = juce::XmlDocument::parse(file);
+    if (xml == nullptr || !xml->hasTagName("MULTISAMPL")) return -1;
+    int missing = 0;
+    forEachXmlChildElement(*xml, e)
+    {
+        if (!e->hasTagName("SLOT")) continue;
+        const auto path = e->getStringAttribute("path");
+        if (path.isNotEmpty() && !juce::File(path).existsAsFile()) ++missing;
+    }
+    juce::MemoryBlock state;
+    copyXmlToBinary(*xml, state);
+    setStateInformation(state.getData(), (int)state.getSize());
+    return missing;
+}
+
+void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int size)
+{
+    auto xml = getXmlFromBinary(data, size);
+    if (xml == nullptr || !xml->hasTagName("MULTISAMPL")) return;
+    masterVolume.store(juce::jlimit(0.0f,1.0f,(float)xml->getDoubleAttribute("masterVolume",1.0)));
+    masterPan.store(juce::jlimit(-1.0f,1.0f,(float)xml->getDoubleAttribute("masterPan",0.0)));
+    globalCutoffRange.store(juce::jlimit(0,10200,xml->getIntAttribute("globalCutoffRange",10100)));
+    globalResonanceRange.store(juce::jlimit(0,10200,xml->getIntAttribute("globalResonanceRange",10100)));
+    globalCutoffCC.store(juce::jlimit(-1,119,xml->getIntAttribute("globalCutoffCC",-1)));
+    globalResonanceCC.store(juce::jlimit(-1,119,xml->getIntAttribute("globalResonanceCC",-1)));
+    globalFilterMode.store(xml->getBoolAttribute("globalFilterMode", false));
+    globalFilterEnabled.store(xml->getBoolAttribute("globalFilterEnabled", false));
+    globalFilterType.store((int)xml->getIntAttribute("globalFilterType", 0));
+    globalFilterCutoff.store((float)xml->getDoubleAttribute("globalFilterCutoff", 12000.0));
+    globalFilterResonance.store((float)xml->getDoubleAttribute("globalFilterResonance", 0.707));
+    pitchBendRange.store(juce::jlimit(0.0f, 24.0f, (float)xml->getDoubleAttribute("pitchBendRange", 24.0)));
+    midiFollowSelection.store(xml->getBoolAttribute("midiFollowSelection", true));
+    mappingOpen.store(xml->getBoolAttribute("mappingOpen", false));
+    mappingHeight.store(juce::jlimit(160, 420, xml->getIntAttribute("mappingHeight", 240)));
+    mappingSpan.store(juce::jlimit(4.0f, 128.0f, (float)xml->getDoubleAttribute("mappingSpan", 128.0)));
+    mappingStart.store(juce::jlimit(0.0f, 128.0f - mappingSpan.load(), (float)xml->getDoubleAttribute("mappingStart", 0.0)));
+    mappingFollow.store(xml->getBoolAttribute("mappingFollow", true));
+    waveformAutoZoom.store(xml->getBoolAttribute("waveformAutoZoom", false));
+    {
+        const juce::ScopedLock lock(waveformViewLock);
+        waveformViews.clear();
+        forEachXmlChildElement(*xml, v)
+        {
+            if (!v->hasTagName("WAVEFORMVIEW")) continue;
+            const auto path = v->getStringAttribute("path");
+            const auto w = v->getDoubleAttribute("width", 1.0);
+            const auto x = v->getDoubleAttribute("start", 0.0);
+            if (path.isEmpty() || !std::isfinite(w) || !std::isfinite(x)) continue;
+            const float width = juce::jlimit(0.001f, 1.0f, (float)w);
+            waveformViews[path] = { juce::jlimit(0.0f, 1.0f - width, (float)x), width };
+        }
+    }
+    laneCount.store(1);
+    for (int i = 0; i < numSlots; ++i)
+    {
+        slotWasAssigned[(size_t)i].store(false);
+        slots[(size_t)i].cutoffRange.store(10100); slots[(size_t)i].resonanceRange.store(10100);
+        slots[(size_t)i].cutoffCC.store(-1); slots[(size_t)i].resonanceCC.store(-1);
+        slots[(size_t)i].lowVelocity.store(1);
+        slots[(size_t)i].highVelocity.store(127);
+        clearSample(i);
+    }
+    forEachXmlChildElement(*xml, e)
+    {
+        if (!e->hasTagName("SLOT")) continue;
+        const int i = (int)e->getIntAttribute("index", -1);
+        if (i < 0 || i >= numSlots) continue;
+        auto& s = slots[(size_t)i];
+        s.reverse.store(e->getBoolAttribute("reverse", false));
+        s.oneShot.store(e->getBoolAttribute("oneShot", false));
+        s.loop.store(e->getBoolAttribute("loop", false) && !s.oneShot.load());
+        const double fadeMs = e->getDoubleAttribute("loopCrossfadeMs", 0.0);
+        s.loopCrossfadeMs.store(std::isfinite(fadeMs) ? (float)juce::jlimit(0.0, 100.0, fadeMs) : 0.0f);
+        s.lowVelocity.store(juce::jlimit(1, 127, e->getIntAttribute("lowVelocity", 1)));
+        s.highVelocity.store(juce::jlimit(s.lowVelocity.load(), 127, e->getIntAttribute("highVelocity", 127)));
+        s.gain.store((float)e->getDoubleAttribute("gain", 1.0));
+        s.pan.store((float)e->getDoubleAttribute("pan", 0.0));
+        s.pitch.store((float)e->getDoubleAttribute("pitch", 0.0));
+        s.bendRange.store(juce::jlimit(0.0f, 24.0f, (float)e->getDoubleAttribute("bendRange", pitchBendRange.load())));
+        s.output.store(juce::jlimit(0, numOutputs - 1, (int)e->getIntAttribute("output", 0)));
+        const int legacyNote = juce::jlimit(0, 127, (int)e->getIntAttribute("note", defaultMidiNoteForSlot(i)));
+        s.midiNote.store(legacyNote);
+        s.lowKey.store(juce::jlimit(0, 127, (int)e->getIntAttribute("lowKey", legacyNote)));
+        s.highKey.store(juce::jlimit(s.lowKey.load(), 127, (int)e->getIntAttribute("highKey", legacyNote)));
+        s.midiNote.store(juce::jlimit(s.lowKey.load(), s.highKey.load(), legacyNote));
+        slotWasAssigned[(size_t)i].store(e->getBoolAttribute("wasAssigned", e->getStringAttribute("path").isNotEmpty()));
+        s.start.store((float)e->getDoubleAttribute("start", 0.0));
+        s.end.store((float)e->getDoubleAttribute("end", 1.0));
+        s.volumeVelocitySensitivity.store(juce::jlimit(0.0f, 1.0f, (float)e->getDoubleAttribute("volumeVelocitySensitivity", 1.0)));
+        s.invertVolumeVelocity.store(e->getBoolAttribute("invertVolumeVelocity", false));
+        s.attack.store((float)e->getDoubleAttribute("attack", 0.005));
+        s.decay.store((float)e->getDoubleAttribute("decay", 0.080));
+        s.sustain.store((float)e->getDoubleAttribute("sustain", 0.85));
+        s.release.store((float)e->getDoubleAttribute("release", 0.120));
+        s.cutoffRange.store(juce::jlimit(0,10200,e->getIntAttribute("cutoffRange",10100)));
+        s.resonanceRange.store(juce::jlimit(0,10200,e->getIntAttribute("resonanceRange",10100)));
+        s.cutoffCC.store(juce::jlimit(-1,119,e->getIntAttribute("cutoffCC",-1)));
+        s.resonanceCC.store(juce::jlimit(-1,119,e->getIntAttribute("resonanceCC",-1)));
+        s.filterEnabled.store(e->getBoolAttribute("filterEnabled", false));
+        s.filterCutoff.store((float)e->getDoubleAttribute("filterCutoff", 12000.0));
+        s.filterResonance.store((float)e->getDoubleAttribute("filterResonance", 0.707));
+        s.filterType.store((int)e->getIntAttribute("filterType", 0));
+        s.polyphony.store(juce::jlimit(1, 64, (int)e->getIntAttribute("polyphony", 64)));
+        const juce::File f(e->getStringAttribute("path"));
+        if (f.existsAsFile()) loadSample(i, f);
+        else clearSample(i);
+    }
+    // Older projects have no laneCount attribute; loaded slots determine their
+    // visible extent. Newer projects also preserve deliberately empty lanes.
+    laneCount.store(juce::jlimit(1, numSlots, juce::jmax(laneCount.load(),
+        (int)xml->getIntAttribute("laneCount", laneCount.load()))));
+    ++waveformViewRevision;
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new MultiSamplomaticAudioProcessor();
+}

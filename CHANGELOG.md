@@ -1,5 +1,13 @@
 # Release notes
 
+## V5 — Release 2 (5.0.1)
+
+- Preserve missing sample references and settings; protect occupied missing slots against accidental replacement.
+- Manual Locate and folder-based recovery, including ambiguous-match selection and grouped undo.
+- Portable kit export copies source files once per unique path, uses separate numbered folders for filename collisions, and avoids overwriting previous exports.
+- Existing reference-only kits remain supported. Product identity and automation parameters are unchanged.
+- Release 2 Alpha 3 engine retained without functional changes. Final smoke test pending.
+
 ## V5 — Release 1 (5.0.0)
 
 First public source release, based on the tested V5 Beta 2A feature set. The original user reported all 30 Beta 2A tests passing after extensive staged testing of the earlier builds.

@@ -125,6 +125,9 @@ private:
     bool keyPressed(const juce::KeyPress&) override;
     void velocityAction(int action);
     void timerCallback() override;
+    void mouseEnter(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
+    juce::String hoverPath, hoverPreviousSubtitle;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
@@ -243,11 +246,15 @@ private:
     juce::ToggleButton waveformAutoZoom { "AUTO ZOOM" };
     juce::TextButton zoomInButton { "Zoom +" }, zoomOutButton { "Zoom -" }, fitButton { "FIT" };
     juce::TextButton saveKitButton { "Save Kit" }, loadKitButton { "Load Kit" }, importFromReaperButton { "Import from REAPER" }, importMultipleFromReaperButton { "Import Multiple" };
+    std::unique_ptr<juce::FileChooser> portableKitChooser;
     juce::FileChooser kitChooser { "Choose a MultiSamplOmatic kit" };
     juce::Slider viewSlider;
     juce::Label viewLabel;
     std::array<juce::Label, 13> controlHeaders;
-    juce::FileChooser chooser { "Choose an audio sample" };
+    juce::TooltipWindow sampleTooltips { this, 650 };
+    std::unique_ptr<juce::FileChooser> chooser;
+    void locateAllMissingSamples();
+    void locateSampleFile(int slot, const juce::String& originalPath, const juce::File& file);
     int selectedSlot = 0;
     int selectionAnchor = 0;
     std::array<bool, MultiSamplomaticAudioProcessor::numSlots> selectedSlots {};
@@ -266,6 +273,7 @@ private:
     void fileDragExit(const juce::StringArray& files) override;
     void filesDropped(const juce::StringArray& files, int x, int y) override;
     int getDropTargetSlot(int x, int y) const;
+    bool protectMissingSlots(int start, int count);
     bool loadUserSamples(const juce::StringArray& files, int startSlot);
     bool loadUserSampleAtSlot(int slot, const juce::File& file);
     int dragTargetSlot = -1;

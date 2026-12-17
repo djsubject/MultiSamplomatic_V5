@@ -86,6 +86,8 @@ public:
     void setStateInformation(const void*, int) override;
 
     bool loadSample(int slot, const juce::File& file);
+    bool locateMissingSamples(const juce::String& originalPath, const juce::File& file, bool recordUndo = true, int onlySlot = -1);
+    juce::String audioFileWildcard() const { return formatManager.getWildcardForAllFormats(); }
     void assignNextAvailableKey(int slot);
     bool hasSlotBeenAssigned(int slot) const { return slot >= 0 && slot < numSlots && slotWasAssigned[(size_t)slot].load(); }
     bool importSampleWithTrim(int slot, const juce::File& file, double startSeconds, double endSeconds);
@@ -101,8 +103,10 @@ public:
     Slot& getSlot(int i) { return slots[(size_t) juce::jlimit(0, numSlots - 1, i)]; }
     const Slot& getSlot(int i) const { return slots[(size_t) juce::jlimit(0, numSlots - 1, i)]; }
     juce::String getSampleName(int i) const;
+    bool isSampleMissing(int i) const;
     juce::String getSamplePath(int i) const;
     bool saveKitToFile(const juce::File& file) const;
+    juce::Result savePortableKit(const juce::File& parent, juce::File& savedKit, int& missing);
     int loadKitFromFile(const juce::File& file); // returns number of missing sample files, or -1 on failure
     std::atomic<int> globalCutoffCC { -1 }, globalResonanceCC { -1 };
     std::atomic<int> globalCutoffRange { 10100 }, globalResonanceRange { 10100 };

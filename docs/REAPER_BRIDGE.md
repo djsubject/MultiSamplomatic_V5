@@ -18,4 +18,4 @@ The scripts retain the V4 filenames and Windows `%APPDATA%\MultiSamplOmaticV4` c
 
 **Media management:** original imports reference source files and trim ranges. Rendered imports are kept with project media, with a MultiSamplomatic-prefixed filename. Back up the files; REAPER project-directory cleanup can consider the sampler's media unused when no Arrange item references it. The bridge does not embed audio in the plug-in state.
 
-The bridge is Windows-only as shipped; macOS/Linux need a coordinated path/communication port in both Lua and the plug-in. See the [illustrated user manual](MultiSamplomatic_V5_Release_1_User_Manual.pdf) for detailed examples and limitations.
+The bridge is Windows-only as shipped; macOS/Linux need a coordinated path/communication port in both Lua and the plug-in. See the [illustrated user manual](MultiSamplomatic_V5.0.1_User_Manual.pdf) for detailed examples and limitations.

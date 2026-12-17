@@ -479,6 +479,30 @@ bool MultiSamplomaticAudioProcessor::loadSample(int index, const juce::File& fil
 }
 
 
+bool MultiSamplomaticAudioProcessor::locateMissingSamples(const juce::String& originalPath, const juce::File& file, bool recordUndo, int onlySlot)
+{
+    if (originalPath.isEmpty() || !file.existsAsFile()) return false;
+    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
+    if (!reader || reader->lengthInSamples <= 0 || reader->lengthInSamples > 2147483647 || reader->numChannels == 0) return false;
+    auto data = std::make_shared<SampleData>();
+    data->audio.setSize((int) juce::jmin(2u, reader->numChannels), (int) reader->lengthInSamples);
+    if (!reader->read(&data->audio, 0, (int) reader->lengthInSamples, 0, true, true)) return false;
+    data->sourceRate = reader->sampleRate;
+    data->path = file.getFullPathName();
+    std::array<bool, numSlots> targets {};
+    bool found = false;
+    for (int i = 0; i < numSlots; ++i)
+        if ((onlySlot < 0 || i == onlySlot) && isSampleMissing(i) && getSamplePath(i) == originalPath) targets[(size_t)i] = found = true;
+    if (!found) return false;
+    if (recordUndo) recordUndoState();
+    for (int i = 0; i < numSlots; ++i)
+        if (targets[(size_t)i])
+            std::atomic_store(&slots[(size_t)i].sample, std::shared_ptr<const SampleData>(data));
+    notifyStateChanged();
+    return true;
+}
+
+
 void MultiSamplomaticAudioProcessor::assignNextAvailableKey(int index)
 {
     if (index < 0 || index >= numSlots) return;
@@ -492,7 +516,7 @@ void MultiSamplomaticAudioProcessor::assignNextAvailableKey(int index)
         {
             if (other == index) continue;
             const auto otherSample = std::atomic_load(&slots[(size_t)other].sample);
-            if (otherSample == nullptr || otherSample->audio.getNumSamples() == 0) continue;
+            if (otherSample == nullptr) continue;
             if (candidate >= slots[(size_t)other].lowKey.load()
                 && candidate <= slots[(size_t)other].highKey.load())
             {
@@ -519,6 +543,7 @@ bool MultiSamplomaticAudioProcessor::importSampleWithTrim(int index, const juce:
 {
     if (index < 0 || index >= numSlots || startSeconds < 0.0 || endSeconds <= startSeconds)
         return false;
+    if (isSampleMissing(index)) return false;
     const bool wasPreviouslyAssigned = hasSlotBeenAssigned(index);
     if (!loadSample(index, file))
         return false;
@@ -588,7 +613,13 @@ void MultiSamplomaticAudioProcessor::clearSample(int index)
 juce::String MultiSamplomaticAudioProcessor::getSampleName(int i) const
 {
     auto s = std::atomic_load(&getSlot(i).sample);
-    return s == nullptr ? juce::String("Empty") : juce::File(s->path).getFileName();
+    return s == nullptr ? juce::String("Empty") : (s->audio.getNumSamples() == 0 ? juce::String("Missing: ") : juce::String{}) + juce::File(s->path).getFileName();
+}
+
+bool MultiSamplomaticAudioProcessor::isSampleMissing(int i) const
+{
+    auto s = std::atomic_load(&getSlot(i).sample);
+    return s != nullptr && s->audio.getNumSamples() == 0;
 }
 
 juce::String MultiSamplomaticAudioProcessor::getSamplePath(int i) const
@@ -846,7 +877,7 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
             if (!voice.active || voice.slot < 0) continue;
             const int si = voice.slot;
             auto sample = std::atomic_load(&slots[(size_t)si].sample);
-            if (sample == nullptr) { voice.active = false; continue; }
+            if (sample == nullptr || sample->audio.getNumSamples() == 0) { voice.active = false; continue; }
             auto& slot = slots[(size_t)si];
             const int out = juce::jlimit(0, numOutputs - 1, slot.output.load());
             auto output = getBusBuffer(buffer, false, out);
@@ -1123,6 +1154,62 @@ bool MultiSamplomaticAudioProcessor::saveKitToFile(const juce::File& file) const
     return file.replaceWithText(xml->toString());
 }
 
+juce::Result MultiSamplomaticAudioProcessor::savePortableKit(const juce::File& parent, juce::File& savedKit, int& missing)
+{
+    missing = 0;
+    if (!parent.isDirectory()) return juce::Result::fail("Choose an existing destination folder.");
+    juce::MemoryBlock state;
+    getStateInformation(state);
+    auto xml = getXmlFromBinary(state.getData(), (int)state.getSize());
+    if (xml == nullptr) return juce::Result::fail("Could not capture kit state.");
+    const auto folder = parent.getNonexistentChildFile("MultiSamplomatic Kit", "", false);
+    const auto samples = folder.getChildFile("Samples");
+    if (!samples.createDirectory().wasOk()) return juce::Result::fail("Could not create kit folder.");
+    std::map<juce::String, juce::String> copied;
+    forEachXmlChildElement(*xml, e)
+    {
+        if (!e->hasTagName("SLOT")) continue;
+        const auto path = e->getStringAttribute("path");
+        if (path.isEmpty()) continue;
+        const juce::File source(path);
+        const int index = e->getIntAttribute("index", -1);
+        if (index < 0 || index >= numSlots || isSampleMissing(index) || !source.existsAsFile())
+        {
+            ++missing;
+            continue;
+        }
+        auto it = copied.find(path);
+        if (it == copied.end())
+        {
+            const auto relative = "Samples/" + juce::String((int)copied.size() + 1) + "/" + source.getFileName();
+            const auto target = folder.getChildFile(relative);
+            if (!target.getParentDirectory().createDirectory().wasOk() || target.exists()
+                || !source.copyFileTo(target) || target.getSize() != source.getSize())
+                return juce::Result::fail("Copy failed: " + path + "\nIncomplete export left at: " + folder.getFullPathName());
+            it = copied.emplace(path, relative).first;
+        }
+        e->setAttribute("path", it->second);
+        e->setAttribute("portableRelative", true);
+    }
+    forEachXmlChildElement(*xml, e)
+    {
+        if (!e->hasTagName("WAVEFORMVIEW")) continue;
+        const auto it = copied.find(e->getStringAttribute("path"));
+        if (it != copied.end())
+        {
+            e->setAttribute("path", it->second);
+            e->setAttribute("portableRelative", true);
+        }
+    }
+    xml->setAttribute("kitVersion", 8);
+    xml->setAttribute("kitName", folder.getFileName());
+    const auto file = folder.getChildFile(folder.getFileName() + ".mskit");
+    if (!file.replaceWithText(xml->toString()))
+        return juce::Result::fail("Could not write kit. Incomplete export left at: " + folder.getFullPathName());
+    savedKit = file;
+    return juce::Result::ok();
+}
+
 int MultiSamplomaticAudioProcessor::loadKitFromFile(const juce::File& file)
 {
     if (!file.existsAsFile()) return -1;
@@ -1131,13 +1218,20 @@ int MultiSamplomaticAudioProcessor::loadKitFromFile(const juce::File& file)
     int missing = 0;
     forEachXmlChildElement(*xml, e)
     {
-        if (!e->hasTagName("SLOT")) continue;
-        const auto path = e->getStringAttribute("path");
-        if (path.isNotEmpty() && !juce::File(path).existsAsFile()) ++missing;
+        if (!e->getBoolAttribute("portableRelative", false)) continue;
+        if (!e->hasTagName("SLOT") && !e->hasTagName("WAVEFORMVIEW")) continue;
+        const auto relative = e->getStringAttribute("path");
+        if (relative.isEmpty() || juce::File::isAbsolutePath(relative)) return -1;
+        const auto resolved = file.getParentDirectory().getChildFile(relative);
+        if (!resolved.isAChildOf(file.getParentDirectory())) return -1;
+        e->setAttribute("path", resolved.getFullPathName());
+        e->removeAttribute("portableRelative");
     }
     juce::MemoryBlock state;
     copyXmlToBinary(*xml, state);
     setStateInformation(state.getData(), (int)state.getSize());
+    missing = 0;
+    for (int i = 0; i < numSlots; ++i) if (isSampleMissing(i)) ++missing;
     return missing;
 }
 
@@ -1230,8 +1324,15 @@ void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int s
         s.filterType.store((int)e->getIntAttribute("filterType", 0));
         s.polyphony.store(juce::jlimit(1, 64, (int)e->getIntAttribute("polyphony", 64)));
         const juce::File f(e->getStringAttribute("path"));
-        if (f.existsAsFile()) loadSample(i, f);
-        else clearSample(i);
+        const auto path = e->getStringAttribute("path");
+        if (path.isNotEmpty() && !loadSample(i, f))
+        {
+            auto missing = std::make_shared<SampleData>();
+            missing->path = path;
+            std::atomic_store(&s.sample, std::shared_ptr<const SampleData>(missing));
+            slotWasAssigned[(size_t)i].store(true);
+            laneCount.store(juce::jmax(laneCount.load(), juce::jmin(numSlots, i + 2)));
+        }
     }
     // Older projects have no laneCount attribute; loaded slots determine their
     // visible extent. Newer projects also preserve deliberately empty lanes.

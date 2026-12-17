@@ -1,7 +1,7 @@
 # Known limitations
 
 - The core VST3 has been extensively tested by the original user on Windows/REAPER. Other hosts and macOS/Linux need practical testing. The REAPER bridge currently requires Windows.
-- Projects and kits reference source audio by file path. Keep audio backed up and available; a kit is not a self-contained sample library.
+- Projects and reference-only kits reference external audio paths. Portable kits copy available source files into a companion folder; missing references remain external. Move the whole portable kit folder together. Folder recovery is filename-based, not audio fingerprinting.
 - Host automation belongs to a numbered slot, not the audio file. Deleting a slot and shifting later slots may change which audio a slot's automation affects.
 - Avoid simultaneous MIDI CC and host automation of the same parameter unless that interaction is intentional. A host envelope can override or restore an edited value.
 - Looping repeats the trimmed START–END region. Crossfade can reduce discontinuities, but cannot guarantee a seamless transition for every sound. It changes the repeat period and may alter the perceived pitch on extremely short loops.

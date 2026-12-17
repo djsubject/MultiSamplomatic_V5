@@ -1019,15 +1019,43 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
     };
     saveKitButton.onClick = [this]
     {
-        kitChooser.launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-            [this](const juce::FileChooser& fc)
+        juce::PopupMenu menu;
+        menu.addItem(1, "Save Kit (references only)...");
+        menu.addItem(2, "Save Kit with Samples...");
+        auto safe = juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor>(this);
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&saveKitButton), [safe](int choice)
+        {
+            if (safe == nullptr) return;
+            if (choice == 1)
             {
-                auto file = fc.getResult();
-                if (file == juce::File{}) return;
-                if (file.getFileExtension().isEmpty()) file = file.withFileExtension(".mskit");
-                if (!processor.saveKitToFile(file))
-                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Kit not saved", "The kit file could not be written.");
-            });
+                safe->kitChooser.launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                    [safe](const juce::FileChooser& fc)
+                    {
+                        if (safe == nullptr) return;
+                        auto file = fc.getResult();
+                        if (file == juce::File{}) return;
+                        if (file.getFileExtension().isEmpty()) file = file.withFileExtension(".mskit");
+                        if (!safe->processor.saveKitToFile(file))
+                            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Kit not saved", "The kit file could not be written.");
+                    });
+            }
+            else if (choice == 2)
+            {
+                safe->portableKitChooser = std::make_unique<juce::FileChooser>("Choose parent folder for portable kit", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory));
+                safe->portableKitChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                    [safe](const juce::FileChooser& fc)
+                    {
+                        if (safe == nullptr || fc.getResult() == juce::File{}) return;
+                        juce::File saved;
+                        int missing = 0;
+                        const auto result = safe->processor.savePortableKit(fc.getResult(), saved, missing);
+                        if (result.failed())
+                            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Kit not saved", result.getErrorMessage());
+                        else
+                            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Portable kit saved", saved.getFullPathName() + (missing > 0 ? "\nWarning: " + juce::String(missing) + " slot(s) could not be copied. Original references retained." : "\nAll referenced samples copied."));
+                    });
+            }
+        });
     };
     loadKitButton.onClick = [this]
     {
@@ -1046,7 +1074,7 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
                     refreshControlsFromProcessor();
                     if (missing > 0)
                         juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Kit loaded with missing samples",
-                            juce::String(missing) + " sample file(s) could not be found. Their slots have been left empty. Re-load those samples if needed.");
+                            juce::String(missing) + " sample file(s) could not be found. Their settings and original paths are retained. Use Locate or right-click a missing filename and choose Locate All Missing Samples.");
                 }
             });
     };
@@ -1148,7 +1176,10 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
         r.number.setText(juce::String(i + 1).paddedLeft('0', 2), juce::dontSendNotification);
         r.number.setColour(juce::Label::textColourId, juce::Colour(0xffd5deea));
         r.name.setText(processor.getSampleName(i), juce::dontSendNotification);
-        r.name.setColour(juce::Label::textColourId, juce::Colour(textMain));
+        r.name.setColour(juce::Label::textColourId, processor.isSampleMissing(i) ? juce::Colours::salmon : juce::Colour(textMain));
+        r.name.setTooltip(processor.getSamplePath(i));
+        r.load.setButtonText(processor.isSampleMissing(i) ? "Locate" : "Load");
+        r.load.setTooltip(processor.isSampleMissing(i) ? "Locate missing sample: " + processor.getSamplePath(i) : juce::String("Load audio sample"));
         r.name.addMouseListener(this, false);
 
         rowsContent.addAndMakeVisible(r.number); rowsContent.addAndMakeVisible(r.name);
@@ -1193,25 +1224,41 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
         r.select.onClick = [this, i] { selectSlotWithModifiers(i, juce::ModifierKeys::getCurrentModifiers()); };
         r.load.onClick = [this, i]
         {
-            chooser.launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [this, i](const juce::FileChooser& fc)
+            const auto original = processor.isSampleMissing(i) ? processor.getSamplePath(i) : juce::String{};
+            chooser = std::make_unique<juce::FileChooser>(original.isNotEmpty() ? "Locate " + juce::File(original).getFileName() : juce::String("Choose an audio sample"),
+                original.isNotEmpty() ? juce::File(original) : juce::File{}, processor.audioFileWildcard());
+            auto safe = juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor>(this);
+            chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                [safe, i, original](const juce::FileChooser& fc)
                 {
+                    if (safe == nullptr) return;
                     const auto f = fc.getResult();
-                    if (f.existsAsFile())
+                    if (!f.existsAsFile()) return;
+                    if (original.isNotEmpty()) safe->locateSampleFile(i, original, f);
+                    else
                     {
-                        processor.recordUndoState(); refreshUndoButtons();
-                        if (loadUserSampleAtSlot(i, f)) refreshControlsFromProcessor();
+                        safe->processor.recordUndoState(); safe->refreshUndoButtons();
+                        if (safe->loadUserSampleAtSlot(i, f)) safe->refreshControlsFromProcessor();
                     }
                 });
         };
         r.clear.onClick = [this, i]
         {
-            processor.recordUndoState(); refreshUndoButtons();
-            processor.clearSample(i);
-            processor.notifyStateChanged();
-            rows[(size_t)i].name.setText("Empty", juce::dontSendNotification);
-            refreshControlsFromProcessor();
-            selectSlot(i);
+            const auto original = processor.isSampleMissing(i) ? processor.getSamplePath(i) : juce::String{};
+            auto perform = [safe = juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor>(this), i, original](int result)
+            {
+                if (safe == nullptr || result == 0) return;
+                if (original.isNotEmpty() && (!safe->processor.isSampleMissing(i) || safe->processor.getSamplePath(i) != original)) return;
+                safe->processor.recordUndoState(); safe->refreshUndoButtons();
+                safe->processor.clearSample(i);
+                safe->processor.notifyStateChanged();
+                safe->refreshControlsFromProcessor();
+                safe->selectSlot(i);
+            };
+            if (original.isEmpty()) perform(1);
+            else juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
+                "Discard missing sample?", "This clears the original reference and sample settings for:\n" + original,
+                "Clear", "Cancel", this, juce::ModalCallbackFunction::create(perform));
         };
         r.audition.onStateChange = [this, i]
         {
@@ -1538,6 +1585,7 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
                 pending.push_back(std::move(entry));
             }
 
+            if (protectMissingSlots(pending.front().slot, count)) return;
             processor.recordUndoState(); refreshUndoButtons();
             int imported = 0;
             int firstSlot = pending.front().slot;
@@ -1566,6 +1614,7 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
     const double startSeconds = lines[2].getDoubleValue();
     const double endSeconds = lines[3].getDoubleValue();
     const juce::File sourceFile(lines[4].trim());
+    if (protectMissingSlots(slot, 1)) return;
     processor.recordUndoState(); refreshUndoButtons();
     if (processor.importSampleWithTrim(slot, sourceFile, startSeconds, endSeconds))
     {
@@ -1668,7 +1717,7 @@ void MultiSamplomaticAudioProcessorEditor::deleteSelectedSlots()
         safe->mapping.repaint();
     };
     juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon,
-            "Delete selected slots?", "Remove selected slots (" + juce::String(loaded) + " loaded samples)? Original files are kept. Host automation stays assigned to the original slot numbers, even when samples move. You can undo this action.",
+            "Delete selected slots?", "Remove selected slots (" + juce::String(loaded) + " loaded samples)? Missing sample references and their settings will also be discarded. Original files are kept. Host automation stays assigned to the original slot numbers, even when samples move. You can undo this action.",
             "Delete", "Cancel", this, juce::ModalCallbackFunction::create(perform));
 }
 
@@ -1795,6 +1844,10 @@ void MultiSamplomaticAudioProcessorEditor::refreshControlsFromProcessor()
         auto& r = rows[(size_t)i];
         const auto& s = processor.getSlot(i);
         r.name.setText(processor.getSampleName(i), juce::dontSendNotification);
+        r.name.setColour(juce::Label::textColourId, processor.isSampleMissing(i) ? juce::Colours::salmon : juce::Colour(textMain));
+        r.name.setTooltip(processor.getSamplePath(i));
+        r.load.setButtonText(processor.isSampleMissing(i) ? "Locate" : "Load");
+        r.load.setTooltip(processor.isSampleMissing(i) ? "Locate missing sample: " + processor.getSamplePath(i) : juce::String("Load audio sample"));
         r.reverse.setToggleState(s.reverse.load(), juce::dontSendNotification);
         r.note.setValue(s.midiNote.load(), juce::dontSendNotification);
         r.pitch.setValue(s.pitch.load(), juce::dontSendNotification);
@@ -2036,6 +2089,7 @@ bool MultiSamplomaticAudioProcessorEditor::loadUserSampleAtSlot(int slotIndex, c
     if (slotIndex < 0 || slotIndex >= MultiSamplomaticAudioProcessor::numSlots || !file.existsAsFile())
         return false;
 
+    if (protectMissingSlots(slotIndex, 1)) return false;
     const bool alreadyAssigned = processor.hasSlotBeenAssigned(slotIndex);
     if (!processor.loadSample(slotIndex, file))
         return false;
@@ -2082,9 +2136,25 @@ bool MultiSamplomaticAudioProcessorEditor::loadUserSampleAtSlot(int slotIndex, c
     r.pitch.setValue(slot.pitch.load(), juce::dontSendNotification);
     r.output.setValue(slot.output.load() + 1, juce::dontSendNotification);
     r.name.setText(file.getFileName(), juce::dontSendNotification);
+    r.name.setColour(juce::Label::textColourId, juce::Colour(textMain));
+    r.name.setTooltip(file.getFullPathName());
+    r.load.setButtonText("Load");
+    r.load.setTooltip("Load audio sample");
     processor.notifyStateChanged();
     updateVisibleLaneCount();
     selectSlot(slotIndex);
+    return true;
+}
+
+bool MultiSamplomaticAudioProcessorEditor::protectMissingSlots(int start, int count)
+{
+    juce::StringArray missing;
+    for (int i = juce::jmax(0, start); i < MultiSamplomaticAudioProcessor::numSlots && i - start < count; ++i)
+        if (processor.isSampleMissing(i)) missing.add(juce::String(i + 1));
+    if (missing.isEmpty()) return false;
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+        "Missing samples protected", "Import cancelled. Missing sample references in slots " + missing.joinIntoString(", ")
+        + " would be overwritten. Locate them first, or explicitly clear them if you want to replace them.");
     return true;
 }
 
@@ -2099,6 +2169,8 @@ bool MultiSamplomaticAudioProcessorEditor::loadUserSamples(const juce::StringArr
             "This drop would go beyond slot 128. No files have been loaded.");
         return false;
     }
+
+    if (protectMissingSlots(startSlot, paths.size())) return false;
 
     // Check all files before mutating the sampler, preventing partial imports
     // caused by unsupported file types.
@@ -2220,7 +2292,7 @@ void MultiSamplomaticAudioProcessorEditor::MappingView::paint(juce::Graphics& g)
             bool sel = owner.selectedSlots[(size_t)i];
             if (sel != (pass == 1) || !std::atomic_load(&owner.processor.getSlot(i).sample)) continue;
             auto r = zone(i);
-            auto c = juce::Colour(sel ? 0xff36c7b2 : 0xff729cda);
+            auto c = owner.processor.isSampleMissing(i) ? juce::Colours::salmon : juce::Colour(sel ? 0xff36c7b2 : 0xff729cda);
             g.setColour(c.withAlpha(0.40f)); g.fillRect(r);
             g.setColour(c); g.drawRect(r, sel ? 2.0f : 1.0f);
             float root = p.getX() + (owner.processor.getSlot(i).midiNote.load()+0.5f-owner.processor.mappingStart.load())*dx;
@@ -2602,10 +2674,188 @@ void MultiSamplomaticAudioProcessorEditor::importMappingFiles(const juce::String
     if (layers) { selectedSlots.fill(false); for(int i=0;i<paths.size();++i) selectedSlots[(size_t)free[(size_t)i]]=true; for(int i=0;i<(int)rows.size();++i) rows[(size_t)i].select.setButtonText(selectedSlots[(size_t)i]?"ON":"SEL"); }
     processor.notifyStateChanged(); mapping.repaint();
 }
+void MultiSamplomaticAudioProcessorEditor::locateAllMissingSamples()
+{
+    chooser = std::make_unique<juce::FileChooser>("Search folder for missing samples");
+    auto safe = juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor>(this);
+    chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safe](const juce::FileChooser& fc)
+        {
+            if (safe == nullptr) return;
+            const auto folder = fc.getResult();
+            if (!folder.isDirectory()) return;
+            auto& p = safe->processor;
+            juce::StringArray originals;
+            for (int i = 0; i < MultiSamplomaticAudioProcessor::numSlots; ++i)
+                if (p.isSampleMissing(i)) originals.addIfNotAlreadyThere(p.getSamplePath(i));
+            if (originals.isEmpty()) return;
+            std::map<juce::String, juce::Array<juce::File>> matches;
+            std::map<juce::String, int> originalCounts;
+            for (const auto& path : originals)
+            {
+                const auto name = juce::File(path).getFileName().toLowerCase();
+                ++originalCounts[name];
+                matches[name];
+            }
+            for (const auto& entry : juce::RangedDirectoryIterator(folder, true, "*", juce::File::findFiles, juce::File::FollowSymlinks::no))
+            {
+                const auto file = entry.getFile();
+                auto it = matches.find(file.getFileName().toLowerCase());
+                if (it != matches.end()) it->second.add(file);
+            }
+            std::vector<std::pair<juce::String, juce::File>> candidates;
+            juce::StringArray unresolved;
+            std::vector<std::pair<juce::String, juce::Array<juce::File>>> ambiguous;
+            for (const auto& path : originals)
+            {
+                const auto name = juce::File(path).getFileName().toLowerCase();
+                const auto& files = matches.at(name);
+                if (files.isEmpty()) unresolved.add("Not found: " + path);
+                else if (originalCounts.at(name) > 1 || files.size() > 1)
+                    ambiguous.emplace_back(path, files);
+                else candidates.emplace_back(path, files[0]);
+            }
+            auto apply = [safe, total = originals.size()](int result, const auto& candidates, juce::StringArray unresolved)
+            {
+                if (!result || safe == nullptr) return;
+                int recovered = 0, slotsRecovered = 0;
+                for (const auto& candidate : candidates)
+                {
+                    int count = 0;
+                    for (int i = 0; i < MultiSamplomaticAudioProcessor::numSlots; ++i)
+                        if (safe->processor.isSampleMissing(i) && safe->processor.getSamplePath(i) == candidate.first) ++count;
+                    if (count > 0 && safe->processor.locateMissingSamples(candidate.first, candidate.second, recovered == 0))
+                    { ++recovered; slotsRecovered += count; }
+                    else unresolved.add("Could not recover: " + candidate.first);
+                }
+                safe->refreshControlsFromProcessor();
+                safe->refreshUndoButtons();
+                safe->mapping.repaint();
+                auto message = juce::String(recovered) + " of " + juce::String(total) + " original files recovered (" + juce::String(slotsRecovered) + " slots).";
+                if (!unresolved.isEmpty()) message += "\n\nUnresolved: " + juce::String(unresolved.size()) + "\n" + unresolved.joinIntoString("\n").substring(0, 1800);
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Sample recovery summary", message);
+            };
+            // Resolve ambiguous originals one at a time, then commit as one undo step.
+            struct RecoveryChoices
+            {
+                std::vector<std::pair<juce::String, juce::File>> candidates;
+                std::vector<std::pair<juce::String, juce::Array<juce::File>>> ambiguous;
+                juce::StringArray unresolved;
+                size_t next = 0;
+            };
+            auto state = std::make_shared<RecoveryChoices>();
+            state->candidates = std::move(candidates);
+            state->ambiguous = std::move(ambiguous);
+            state->unresolved = unresolved;
+            auto advance = std::make_shared<std::function<void()>>();
+            std::weak_ptr<std::function<void()>> weakAdvance = advance;
+            *advance = [safe, state, weakAdvance, apply]()
+            {
+                if (safe == nullptr) return;
+                if (state->next >= state->ambiguous.size())
+                {
+                    if (state->candidates.empty()) { apply(1, state->candidates, state->unresolved); return; }
+                    juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::QuestionIcon, "Recover missing samples?",
+                        juce::String((int)state->candidates.size()) + " selected matches. " + juce::String(state->unresolved.size()) + " unresolved.\nExisting settings will be retained. Matches are not verified by audio content.",
+                        "Recover", "Cancel", safe.getComponent(), juce::ModalCallbackFunction::create([state, apply](int result) { apply(result, state->candidates, state->unresolved); }));
+                    return;
+                }
+                const auto& item = state->ambiguous[state->next];
+                juce::PopupMenu menu;
+                menu.addSectionHeader("Multiple matches found / choose explicitly");
+                menu.addSectionHeader(item.first);
+                menu.addItem(1, "Skip - leave sample missing");
+                menu.addSeparator();
+                juce::AudioFormatManager formats; formats.registerBasicFormats();
+                for (int i = 0; i < item.second.size(); ++i)
+                {
+                    const auto file = item.second[i];
+                    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+                    auto details = juce::File::descriptionOfSizeInBytes(file.getSize());
+                    const bool valid = reader && reader->sampleRate > 0 && reader->lengthInSamples > 0 && reader->numChannels > 0;
+                    if (valid) details += " | " + juce::String(reader->lengthInSamples / reader->sampleRate, 2) + " s | " + juce::String(reader->sampleRate, 0) + " Hz | " + juce::String((int)reader->numChannels) + " ch";
+                    else details += " | unreadable audio";
+                    menu.addItem(i + 2, file.getFullPathName() + "  [" + details + "]", valid);
+                }
+                if (auto keep = weakAdvance.lock())
+                    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(safe.getComponent()), [safe, state, keep](int result)
+                    {
+                        if (safe == nullptr || result == 0) return; // dismiss cancels the whole search
+                        const auto& current = state->ambiguous[state->next++];
+                        if (result >= 2 && result - 2 < current.second.size()) state->candidates.emplace_back(current.first, current.second[result - 2]);
+                        else state->unresolved.add("Skipped: " + current.first);
+                        (*keep)();
+                    });
+            };
+            (*advance)();
+        });
+}
+
+void MultiSamplomaticAudioProcessorEditor::locateSampleFile(int slot, const juce::String& originalPath, const juce::File& file)
+{
+    auto safe = juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor>(this);
+    auto perform = [safe, slot, originalPath, file](int result)
+    {
+        if (!result || safe == nullptr) return;
+        if (safe->processor.locateMissingSamples(originalPath, file, true, result == 1 ? slot : -1))
+        {
+            safe->refreshControlsFromProcessor();
+            safe->refreshUndoButtons();
+            safe->selectSlot(slot);
+        }
+        else juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+            "Sample not located", "The file could not be decoded or the missing reference has changed. No samples were replaced.");
+    };
+    if (file.getFileName() != juce::File(originalPath).getFileName())
+        juce::AlertWindow::showYesNoCancelBox(juce::MessageBoxIconType::WarningIcon, "Sample mismatch",
+            "Original: " + originalPath + "\nSelected: " + file.getFullPathName() + "\n\nExisting settings will be retained. Playback may differ. Choose which slots to replace.",
+            "This Slot Only", "Replace All", "Cancel", this, juce::ModalCallbackFunction::create(perform));
+    else perform(2);
+}
+
+void MultiSamplomaticAudioProcessorEditor::mouseEnter(const juce::MouseEvent& e)
+{
+    for (int i = 0; i < (int)rows.size(); ++i)
+        if (e.eventComponent == &rows[(size_t)i].name && processor.isSampleMissing(i))
+        {
+            hoverPreviousSubtitle = subtitle.getText();
+            hoverPath = processor.getSamplePath(i);
+            subtitle.setText(hoverPath, juce::dontSendNotification);
+            sampleTooltips.displayTip(e.getScreenPosition() + juce::Point<int>(12, 18), hoverPath);
+            break;
+        }
+}
+void MultiSamplomaticAudioProcessorEditor::mouseExit(const juce::MouseEvent&)
+{
+    if (hoverPath.isEmpty()) return;
+    sampleTooltips.hideTip();
+    if (subtitle.getText() == hoverPath) subtitle.setText(hoverPreviousSubtitle, juce::dontSendNotification);
+    hoverPath.clear();
+}
+
 void MultiSamplomaticAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
 {
     laneDragSlot=-1; laneDragActive=false;
     if (e.mods.isPopupMenu() && (e.eventComponent == this || e.eventComponent == &title)) { showLayoutMenu(); return; }
+    if (e.mods.isPopupMenu())
+        for (int i = 0; i < (int)rows.size(); ++i)
+            if (e.eventComponent == &rows[(size_t)i].name && processor.isSampleMissing(i))
+            {
+                auto path = processor.getSamplePath(i);
+                juce::PopupMenu menu;
+                menu.addItem(1, "Show Original File Path");
+                menu.addItem(2, "Copy Original File Path");
+                menu.addSeparator();
+                menu.addItem(3, "Locate All Missing Samples...");
+                auto safe = juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor>(this);
+                menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&rows[(size_t)i].name), [path, safe](int result)
+                {
+                    if (result == 3 && safe != nullptr) safe->locateAllMissingSamples();
+                    if (result == 1) juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Original File Path", path);
+                    if (result == 2) juce::SystemClipboard::copyTextToClipboard(path);
+                });
+                return;
+            }
     if(!e.mods.isLeftButtonDown()) return;
     for(int i=0;i<(int)rows.size();++i) if(e.eventComponent==&rows[(size_t)i].name && std::atomic_load(&processor.getSlot(i).sample)) { grabKeyboardFocus(); laneDragSlot=i; break; }
 }

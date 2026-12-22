@@ -30,8 +30,7 @@ A streamlined, multi-output sampler designed around working quickly with audio s
 2. Insert MultiSamplomatic V5 as an instrument. Load or drag audio files into the sampler, map the samples to MIDI notes, and play.
 3. For separate outputs, configure your host's routing. For importing from REAPER Arrange, load the optional [bridge scripts](docs/REAPER_BRIDGE.md).
 
-[**Read the illustrated V5.1.0 user manual (PDF)**](docs/MultiSamplomatic_V5.1.0_User_Manual.pdf) · [Build instructions](docs/BUILD.md) · [Release notes](CHANGELOG.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md) · [Release provenance](docs/RELEASE_PROVENANCE.md)
-
+[**Download the illustrated V5.1.0 user manual (PDF)**](https://raw.githubusercontent.com/djsubject/MultiSamplomatic_V5/main/docs/MultiSamplomatic_V5.1.0_User_Manual.pdf) · [Build instructions](docs/BUILD.md) · [Release notes](CHANGELOG.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md) · [Release provenance](docs/RELEASE_PROVENANCE.md)
 ## Supported and tested environments
 
 | Platform | Status |

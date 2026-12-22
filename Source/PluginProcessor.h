@@ -1,6 +1,8 @@
 #pragma once
 #include <JuceHeader.h>
 #include <array>
+#include <bitset>
+#include <random>
 #include <map>
 #include <memory>
 #include <algorithm>
@@ -32,7 +34,12 @@ public:
         std::shared_ptr<const SampleData> sample;
         std::atomic<bool> reverse { false };
         std::atomic<bool> oneShot { false };
+        std::atomic<bool> muted { false }, soloed { false };
+        std::atomic<int> chokeGroup { 0 };
+        std::atomic<int> rrGroup { 0 };
         std::atomic<bool> loop { false };
+        std::atomic<bool> sustainLoop { false };
+        std::atomic<float> loopStart { 0.0f }, loopEnd { 1.0f };
         std::atomic<float> loopCrossfadeMs { 0.0f };
         std::atomic<int> lowVelocity { 1 }, highVelocity { 127 };
         std::atomic<float> volumeVelocitySensitivity { 1.0f };
@@ -56,7 +63,7 @@ public:
         std::atomic<bool> filterEnabled { false };
         std::atomic<float> filterCutoff { 12000.0f };
         std::atomic<float> filterResonance { 0.707f };
-        std::atomic<int> filterType { 0 }; // 0 low-pass, 1 high-pass
+        std::atomic<int> filterType { 0 }; // 0 low-pass, 1 high-pass, 2 band-pass, 3 notch
         std::atomic<int> polyphony { 64 }; // maximum simultaneous voices for this sample slot
     };
 
@@ -86,6 +93,7 @@ public:
     void setStateInformation(const void*, int) override;
 
     bool loadSample(int slot, const juce::File& file);
+    void applyEmbeddedWaveLoop(int slot, const juce::File& file);
     bool locateMissingSamples(const juce::String& originalPath, const juce::File& file, bool recordUndo = true, int onlySlot = -1);
     juce::String audioFileWildcard() const { return formatManager.getWildcardForAllFormats(); }
     void assignNextAvailableKey(int slot);
@@ -95,6 +103,7 @@ public:
     void releaseAudition() noexcept { heldAuditionSlot.store(-1); }
     // GUI publishes a single held key; audio thread owns all voices.
     std::atomic<int> keyboardRequest { 0 }; // 0 = released; otherwise 1 + note*128 + velocity
+    std::array<std::atomic<int>, 17> rrMode {};
     std::array<std::atomic<unsigned int>, 128> heldMidiKeys {};
     std::atomic<int> heldKeyboardNote { -1 };
     void clearSample(int slot);
@@ -131,9 +140,10 @@ public:
     std::atomic<float> mappingSpan { 128.0f }, mappingStart { 0.0f };
     std::atomic<bool> mappingFollow { true };
     std::atomic<bool> waveformAutoZoom { false };
-    struct WaveformView { float start = 0.0f, width = 1.0f; };
+    std::atomic<bool> waveformSnapZero { false };
+    struct WaveformView { double start = 0.0, width = 1.0; };
     WaveformView getWaveformView(const juce::String& path) const;
-    void rememberWaveformView(const juce::String& path, float start, float width);
+    void rememberWaveformView(const juce::String& path, double start, double width);
     std::atomic<unsigned> waveformViewRevision { 0 };
     std::array<std::atomic<bool>, numSlots> slotWasAssigned {};
     // Session-local, RAM-bounded undo/redo. Audio is retained through shared_ptrs,
@@ -180,6 +190,7 @@ private:
         float velocity = 1.0f;
         float envelope = 0.0f;
         float releaseStep = 0.0f;
+        int terminationRemaining = 0, terminationTotal = 0;
         int stage = 0; // 0 off, 1 attack, 2 decay, 3 sustain, 4 release
     };
 
@@ -187,6 +198,11 @@ private:
     {
         std::shared_ptr<const SampleData> sample;
         bool assigned = false, reverse = false, filterEnabled = false, oneShot = false, loop = false;
+        bool muted = false, soloed = false;
+        int chokeGroup = 0;
+        int rrGroup = 0;
+        bool sustainLoop = false;
+        float loopStart = 0.0f, loopEnd = 1.0f;
         float loopCrossfadeMs = 0.0f;
         int lowVelocity = 1, highVelocity = 127;
         float volumeVelocitySensitivity = 1.0f;
@@ -203,6 +219,7 @@ private:
         int masterTarget = 0; // 0: regular snapshot, 1: volume, 2: pan
         float masterValue = 0.0f;
         std::array<SlotSnapshot, numSlots> slots;
+        std::array<int, 17> rrModes {};
         int laneCount = 1;
         bool globalFilterMode = false, globalFilterEnabled = false, midiFollowSelection = true;
         int globalFilterType = 0, globalCutoffCC = -1, globalResonanceCC = -1;
@@ -225,7 +242,15 @@ private:
     std::atomic<int> heldAuditionSlot { -1 };
     std::array<std::atomic<int>, 16> pitchWheelValues; // 0..16383, centre 8192
 
+    std::array<std::atomic<int>, 17> rrNextSlot {};
+    std::array<int, 17> rrLastSlot {}, rrActiveMode {};
+    std::array<std::bitset<numSlots>, 17> rrPlayed {};
+    std::mt19937 rrRandom { std::random_device{}() };
+    void resetRRHistory();
     int lastKeyboardRequest = 0;
+    void chokeVoices(unsigned int groups);
+    std::array<bool, numSlots> audibleSlots() const;
+    void triggerMappedNote(int note, int velocity, int channel, bool keyboardVoice);
     void startVoice(int slot, float velocity, int midiChannel = 1, int triggeredNote = -1, bool keyboardVoice = false, bool auditionVoice = false);
     void releaseVoicesForNote(int note, int midiChannel, bool keyboardVoice = false);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MultiSamplomaticAudioProcessor)

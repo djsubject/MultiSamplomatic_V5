@@ -52,10 +52,10 @@ public:
     void zoomIn();
     void zoomOut();
     void fitView();
-    void setViewStartFromSlider(float value);
-    float getViewStart() const { return viewStart; }
-    float getViewWidth() const { return viewEnd - viewStart; }
-    std::function<void(float)> onViewChanged;
+    void setViewStartFromSlider(double value);
+    double getViewStart() const { return viewStart; }
+    double getViewWidth() const { return viewEnd - viewStart; }
+    std::function<void(double)> onViewChanged;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     std::function<void(int, float, float)> onTrimChanged;
     std::function<void()> onBeginEdit;
@@ -65,19 +65,20 @@ public:
 private:
     MultiSamplomaticAudioProcessor& processor;
     int selectedSlot = 0;
-    enum DragMode { none, startHandle, endHandle, panView } dragMode = none;
-    float viewStart = 0.0f, viewEnd = 1.0f;
+    enum DragMode { none, startHandle, endHandle, loopStartHandle, loopEndHandle, panView } dragMode = none;
+    double viewStart = 0.0, viewEnd = 1.0;
     int lastAutoSlot = -1;
     bool lastAutoEnabled = false;
     float lastAutoStart = -1.0f, lastAutoEnd = -1.0f;
     std::weak_ptr<const MultiSamplomaticAudioProcessor::SampleData> lastAutoSample;
-    float panDragStart = 0.0f;
+    double panDragStart = 0.0f;
     float panMouseStart = 0.0f;
     juce::String viewPath;
     unsigned viewRevision = 0;
-    void setView(float start, float width, bool notify = true, bool remember = true);
+    double minimumViewWidth() const;
+    void setView(double start, double width, bool notify = true, bool remember = true);
     void zoomAt(float anchorPercent, float factor);
-    float xToPercent(float x) const;
+    double xToPercent(float x) const;
     void setTrimFromMouse(float x);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MultiSamplomaticWaveformComponent)
 };
@@ -149,6 +150,7 @@ private:
     {
         juce::Label highlight, number, name;
         juce::TextButton select { "SEL" }, load { "Load" }, clear { "X" }, audition { "Play" };
+        juce::TextButton mute { "M" }, solo { "S" };
         juce::ToggleButton reverse { "REV" };
         MultiSamplomaticFineSlider note, output, gain, pan, start, end, attack, decay, sustain, release, pitch;
     };
@@ -223,7 +225,47 @@ private:
     juce::TextButton undoButton { "UNDO" }, redoButton { "REDO" };
     void refreshUndoButtons();
     juce::ToggleButton oneShotToggle { "ONE-SHOT" };
-    juce::ToggleButton loopToggle { "LOOP" };
+    class RRCombo : public juce::ComboBox
+    {
+    public:
+        std::function<void()> onModeMenu;
+        RRCombo() { addMouseListener(&childListener, true); }
+        ~RRCombo() override { removeMouseListener(&childListener); }
+        struct ChildListener : juce::MouseListener
+        {
+            RRCombo& owner;
+            explicit ChildListener(RRCombo& c) : owner(c) {}
+            void mouseUp(const juce::MouseEvent& e) override
+            {
+                if (e.eventComponent != &owner && e.mods.isPopupMenu() && owner.onModeMenu)
+                    owner.onModeMenu();
+            }
+        } childListener { *this };
+        void mouseDown(const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu()) return;
+            juce::ComboBox::mouseDown(e);
+        }
+        void mouseUp(const juce::MouseEvent& e) override
+        {
+            if (e.mods.isPopupMenu()) { if (e.eventComponent == this && onModeMenu) onModeMenu(); return; }
+            juce::ComboBox::mouseUp(e);
+        }
+    };
+    class RRLabel : public juce::Label
+    {
+    public:
+        std::function<void()> onModeMenu;
+        void mouseUp(const juce::MouseEvent& e) override
+        {
+            if (e.mouseWasClicked())
+                if (onModeMenu) onModeMenu();
+        }
+    };
+    juce::ComboBox loopToggle, chokeGroupBox;
+    RRCombo rrGroupBox;
+    juce::Label chokeGroupLabel;
+    RRLabel rrGroupLabel;
     juce::Label loopCrossfadeLabel;
     MultiSamplomaticFineSlider loopCrossfadeSlider;
     juce::ToggleButton filterEnable { "FILTER" };
@@ -244,6 +286,7 @@ private:
     std::array<bool, MultiSamplomaticAudioProcessor::numSlots> ccTargets {};
     unsigned ccLearnSerial = 0, ccChangeSeen = 0;
     juce::ToggleButton waveformAutoZoom { "AUTO ZOOM" };
+    juce::ToggleButton waveformSnapZero { "SNAP ZERO" };
     juce::TextButton zoomInButton { "Zoom +" }, zoomOutButton { "Zoom -" }, fitButton { "FIT" };
     juce::TextButton saveKitButton { "Save Kit" }, loadKitButton { "Load Kit" }, importFromReaperButton { "Import from REAPER" }, importMultipleFromReaperButton { "Import Multiple" };
     std::unique_ptr<juce::FileChooser> portableKitChooser;
@@ -263,6 +306,8 @@ private:
     void updateBulkSelection(int mode);
     void applyToSelectedSlots(const std::function<void(MultiSamplomaticAudioProcessor::Slot&)>& fn);
     void applyToRowOrSelection(int row, const std::function<void(MultiSamplomaticAudioProcessor::Slot&)>& fn);
+    void syncMuteSolo();
+    void editMuteSolo(int row, bool solo);
     void syncSelectedRowControls();
     void refreshControlsFromProcessor();
     void updateVisibleLaneCount();

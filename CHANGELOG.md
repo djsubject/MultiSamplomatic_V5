@@ -1,5 +1,75 @@
 # Release notes
 
+## V5.1.0
+
+- Anti-click voice termination, endpoint fades and minimum release smoothing.
+- Optional strict zero-crossing snap for graphical trim edits.
+- Independent loop markers, Continuous and Sustain modes, supported embedded WAV loops on fresh import.
+- Improved sample-level waveform rendering and source-length-dependent zoom.
+- 16 choke groups and 16 round-robin groups with Sequential, Random, Random - No Repeat and Shuffle modes.
+- Per-slot and global band-pass and notch filters alongside low-pass and high-pass.
+- Per-slot mute/solo, Shift-click clear-all and filename selection with modifiers.
+- Existing plugin identity, automation IDs and REAPER bridge retained.
+- Based on Alpha 8, all 44 final alpha tests passed and beta testing completed to the user's satisfaction. Final package smoke test pending.
+
+## Development history
+
+## V5.1 Alpha 8 - Slot mute, solo and filename selection
+
+Per-slot M/S with Shift-click clear-all, multi-selection, project/kit and undo persistence. Mute overrides solo; missing/empty solo slots do not restrict playback. MIDI and mapping keyboard exclude inaudible slots before RR/choke. Existing voices fade at the next block; audition bypasses M/S and retains choke behaviour. Filename clicks select with modifiers; dragging still maps samples. Condensed lane controls. Windows testing pending.
+
+## V5.1 Alpha 7 - Filter types and waveform rendering
+
+Added band-pass (unity peak gain) and notch to per-slot and global filters. Existing type IDs and automation unchanged. Connected waveform rendering begins at four source frames per display column; sample dots retain their existing threshold. Windows testing pending.
+
+## V5.1 Alpha 6 Fix 1 - RR menu access
+
+Click or right-click the RR label, or right-click the group dropdown, to access the assigned group mode. Left-click dropdown selection remains unchanged. Audio engine unchanged.
+
+## V5.1 Alpha 6 - Advanced round-robin
+
+Right-click the RR group dropdown to select Sequential, Random, Random - No Repeat, or Shuffle. Modes are per group and saved in projects and kits. Shuffle tracks played slots and resets the currently eligible subset when exhausted. Audition bypasses selection.
+
+## V5.1 Alpha 4 - Choke groups
+
+Per-slot CHOKE OFF or 1-16. Eligible note layers are collected before older group voices receive the existing 3 ms termination fade. MIDI, mapping keyboard and audition participate. Groups are instance-local and use current slot assignments. Clear/replace resets group; snapshots and XML retain it. Existing projects default OFF. At voice-pool capacity a fading voice may be reused early. Windows build and host testing pending.
+
+## V5.1 Alpha 3 Fix 2 - source-length-independent waveform zoom
+
+Dynamic minimum view of 32 source frames (or full source if shorter), double precision view navigation and persistence. Audio engine and marker storage unchanged. Windows testing pending.
+
+## V5.1 Alpha 3 Fix 1 - sample-level waveform rendering
+
+Short samples and high zoom use connected sample points, with dots at six or more pixels per frame. Existing overview rendering and playback are unchanged.
+
+## V5.1 Alpha 2 - Independent loops
+
+- Independent graphical LS/LE markers, strict zero snap, continuous and sustain modes.
+- Legacy loops default to full trimmed region and continuous mode.
+- Loop settings included in snapshots and state.
+- Experimental: Windows build and playback tests pending.
+
+## V5.1 Alpha 1 Fix 1 - Strict snap (pending host tests)
+
+- Graphical trim edits affect only the current slot.
+- Strict shared zero crossings across all channels; no free-movement fallback.
+- Playback engine unchanged.
+
+## V5.1 Alpha 1 - Graphical zero-crossing snap (unvalidated)
+
+- Optional SNAP ZERO toggle, off for older projects.
+- Graphical trim dragging only; bounded stereo-aware search.
+- V5.0.2 playback engine retained.
+
+# Release notes
+
+## V5.0.2 Alpha 1 - Anti-click preview (unvalidated)
+
+- 3 ms forced termination fade using spare engine voices; hard steal fallback at capacity.
+- 3 ms non-looping endpoint fade, capped at half playback duration; very short regions bypass.
+- Minimum 3 ms MIDI and audition release; longer release and one-shot behaviour retained.
+- No GUI, parameter or state format changes. Windows build and host testing pending.
+
 ## V5 — Release 2 (5.0.1)
 
 - Preserve missing sample references and settings; protect occupied missing slots against accidental replacement.
@@ -23,3 +93,10 @@ First public source release, based on the tested V5 Beta 2A feature set. The ori
 **Not included:** independent loop markers/embedded loop metadata, per-sample filter ADSR, or real-time independent time-stretch. These are outside the frozen Release 1 scope.
 
 **Platform validation:** original user tested Windows/REAPER. The updated package itself has not yet been compiled or host-tested. macOS and Linux need community validation.
+
+## V5.1 Alpha 3
+- Import valid infinite forward integer WAV smpl loops on fresh sample loads and REAPER imports when fully within trim. Saved state and recovery are unchanged.
+
+
+## V5.1 Alpha 5 preview
+Sequential round-robin groups OFF/1-16. One eligible slot per group per mapped note, in slot order; ungrouped layers remain active. Selection precedes choking. Audition bypasses round-robin. Cursors are instance-local and reset on prepare or state load.

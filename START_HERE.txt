@@ -1,4 +1,4 @@
-MULTISAMPLOMATIC V5 | SUBJECT AUDIO | RELEASE 2 (5.0.1)
+MULTISAMPLOMATIC V5 | SUBJECT AUDIO | RELEASE 5.1.0
 
 Windows x64: extract this entire folder, then run BUILD_WINDOWS.bat.
 CMake, Git and Visual Studio with the Desktop development with C++ workload are required.
@@ -12,13 +12,13 @@ outside all scanned VST3 folders. Only keep one installed copy with this plug-in
 Copy the entire .vst3 bundle (not only its inner binary) to your VST3 folder and rescan.
 
 See docs/BUILD.md for macOS and Linux build guidance.
-See docs/MultiSamplomatic_V5_Release_1_User_Manual.pdf for the previous manual; Release 2 additions are described in docs/RELEASE2_SAMPLE_MANAGEMENT.md.
+See docs/MultiSamplomatic_V5.0.1_User_Manual.pdf for the previous manual; V5.1 additions are described in docs/V5.1_FEATURE_GUIDE.md.
 See docs/REAPER_BRIDGE.md for optional Windows REAPER integration.
 
-Release 2 preserves the tested Release 2 Alpha 3 C++ source and Lua scripts.
-The product is still MultiSamplomatic V5, version 5.0.1, vendor Subject Audio.
+V5.1 preserves the tested Alpha 8 C++ source and Lua scripts.
+The product is still MultiSamplomatic V5, version 5.1.0, vendor Subject Audio.
 The legacy internal codes, paths and build target are intentional for compatibility.
-No functional changes from Alpha 3; only version and release documentation changes.
+No functional changes from Alpha 8; only release packaging and documentation changes.
 
 This is a source package, not a compiled plug-in. Test the release build in project copies
 before replacing your working version. macOS/Linux builds and bridge portability are unverified.

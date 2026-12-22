@@ -30,19 +30,19 @@ A streamlined, multi-output sampler designed around working quickly with audio s
 2. Insert MultiSamplomatic V5 as an instrument. Load or drag audio files into the sampler, map the samples to MIDI notes, and play.
 3. For separate outputs, configure your host's routing. For importing from REAPER Arrange, load the optional [bridge scripts](docs/REAPER_BRIDGE.md).
 
-[**Read the previous illustrated manual (5.0.1 PDF)**](docs/MultiSamplomatic_V5.0.1_User_Manual.pdf) · [Build instructions](docs/BUILD.md) · [Release notes](CHANGELOG.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md) · [Release provenance](docs/RELEASE_PROVENANCE.md)
+[**Read the illustrated V5.1.0 user manual (PDF)**](docs/MultiSamplomatic_V5.1.0_User_Manual.pdf) · [Build instructions](docs/BUILD.md) · [Release notes](CHANGELOG.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md) · [Release provenance](docs/RELEASE_PROVENANCE.md)
 
 ## Supported and tested environments
 
 | Platform | Status |
 | --- | --- |
-| Windows x64 with REAPER | Main tested platform; V5.1 Alpha 8 passed all 44 final alpha checks and subsequent beta use (user-reported); final package smoke test pending. |
+| Windows x64 with REAPER | Main tested platform; all 44 final alpha checks, real-world beta testing and all 12 final release smoke tests passed (user-reported). |
 | macOS (Intel / Apple Silicon) | CMake build guidance provided; build and host behaviour not yet verified. |
 | Linux (native VST3) | CMake build guidance provided; build and host behaviour not yet verified. |
 
 The REAPER Lua bridge currently uses Windows AppData paths and is not supported on macOS or Linux in this release. Ordinary file-based sampling does not need the bridge.
 
-## Screenshots (5.0.1 reference images)
+## Screenshots
 
 ![Classic layout](docs/screenshots/classic.png)
 

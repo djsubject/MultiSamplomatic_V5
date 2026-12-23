@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- Global PITCH MODE: in REAPER, notes can be transposed with REAPER's own pitch shifters (élastique, SoundTouch, Rubber Band and others), keeping the original sample length. Classic resampling remains the default and is unchanged.
+- PITCH MODE can also follow the REAPER project's default pitch shift mode, including later changes to it.
+- The mode is saved with projects and kits and supports undo/redo. Existing automation parameters are unchanged.
+
 ## V5.1.0
 
 - Anti-click voice termination, endpoint fades and minimum release smoothing.

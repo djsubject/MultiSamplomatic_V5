@@ -208,6 +208,7 @@ MultiSamplomaticAudioProcessor::UndoSnapshot MultiSamplomaticAudioProcessor::mak
     state.globalFilterCutoff = globalFilterCutoff.load();
     state.globalFilterResonance = globalFilterResonance.load();
     state.pitchBendRange = pitchBendRange.load();
+    state.pitchMode = pitchMode.load();
     state.midiFollowSelection = midiFollowSelection.load();
     for (int i = 0; i < numSlots; ++i)
     {
@@ -300,6 +301,7 @@ void MultiSamplomaticAudioProcessor::restoreUndoSnapshot(const UndoSnapshot& sta
     globalFilterResonance.store(state.globalFilterResonance); pitchBendRange.store(state.pitchBendRange);
     midiFollowSelection.store(state.midiFollowSelection);
     }
+    setPitchMode(state.pitchMode);
     notifyStateChanged();
 }
 
@@ -461,6 +463,7 @@ void MultiSamplomaticAudioProcessor::prepareToPlay(double sampleRate, int)
     keyboardRequest.store(0);
     pendingAuditionSlot.store(-1);
     heldAuditionSlot.store(-1);
+    updatePitchShifters();
 }
 
 bool MultiSamplomaticAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -906,7 +909,8 @@ void MultiSamplomaticAudioProcessor::startVoice(int slotIndex, float velocity, i
     const int rootKey = juce::jlimit(0, 127, slot.midiNote.load());
     const int noteOffset = triggeredNote >= 0 ? triggeredNote - rootKey : 0;
     chosen->baseIncrement = (sample->sourceRate / currentSampleRate) * std::pow(2.0, ((double)slot.pitch.load() + noteOffset) / 12.0);
-    chosen->increment = chosen->baseIncrement * (reverse ? -1.0 : 1.0);
+    chosen->keepsLength = pitchShifters != nullptr;
+    chosen->sourceStep = sample->sourceRate / currentSampleRate;
     chosen->midiChannel = juce::jlimit(1, 16, midiChannel);
     chosen->triggeredNote = triggeredNote;
     chosen->keyboardVoice = keyboardVoice;
@@ -914,7 +918,7 @@ void MultiSamplomaticAudioProcessor::startVoice(int slotIndex, float velocity, i
     const int wheelValue = pitchWheelValues[(size_t)(chosen->midiChannel - 1)].load();
     const double slotBendRange = (double)juce::jlimit(0.0f, 24.0f, slot.bendRange.load());
     const double initialBend = ((double)wheelValue - 8192.0) / 8192.0 * slotBendRange;
-    chosen->increment *= std::pow(2.0, initialBend / 12.0);
+    applyVoiceBend(*chosen, std::pow(2.0, initialBend / 12.0));
     chosen->filterTick = 0;
     chosen->cachedCutoff = -1.0f; chosen->cachedResonance = -1.0f;
     chosen->z1L = chosen->z2L = chosen->z1R = chosen->z2R = 0.0f;
@@ -934,6 +938,175 @@ void MultiSamplomaticAudioProcessor::releaseVoicesForNote(int note, int midiChan
             v.releaseStep = v.envelope / (seconds * (float)currentSampleRate);
             v.stage = 4;
         }
+}
+
+void MultiSamplomaticAudioProcessor::setIHostApplication(Steinberg::FUnknown* host)
+{
+    reaperPitchShift.connect(host);
+    updatePitchShifters();
+}
+
+void MultiSamplomaticAudioProcessor::setPitchMode(int mode)
+{
+    pitchMode.store(juce::jmax(projectPitchMode, mode));
+    updatePitchShifters();
+    if (pitchMode.load() == projectPitchMode) startTimer(500);
+    else stopTimer();
+}
+
+void MultiSamplomaticAudioProcessor::updatePitchShifters()
+{
+    const juce::ScopedLock updateLock(pitchShifterUpdateLock);
+    int requested = pitchMode.load();
+    if (requested == projectPitchMode) requested = reaperPitchShift.getProjectMode();
+    const int mode = reaperPitchShift.isSupported(requested) ? requested : classicPitchMode;
+    if (mode == activePitchMode.load() && (mode == classicPitchMode || preparedPitchRate == currentSampleRate)) return;
+
+    std::unique_ptr<PitchShifters> replacement;
+    if (mode != classicPitchMode)
+    {
+        replacement = std::make_unique<PitchShifters>();
+        for (size_t i = 0; i < replacement->size(); ++i)
+        {
+            auto& engine = (*replacement)[i].engine;
+            engine = reaperPitchShift.createShifter(mode, currentSampleRate);
+            if (engine == nullptr) { replacement.reset(); break; }
+            // REAPER allocates an engine's buffers on first use: up to about 8 MB each.
+            // Warm up the voices that are used first; the rest only cost memory if played.
+            if (i >= 8) continue;
+            std::array<double, 64> output;
+            for (int fed = 0; fed < (1 << 17) && engine->GetSamples(32, output.data()) <= 0; fed += 64)
+            {
+                auto* input = engine->GetBuffer(64);
+                if (input == nullptr) break;
+                std::fill_n(input, 128, 0.0);
+                engine->BufferDone(64);
+            }
+            engine->Reset();
+        }
+    }
+    {
+        const juce::ScopedLock lock(getCallbackLock());
+        for (auto& voice : voices) voice.active = false; // their playback speed is about to change meaning
+        pitchShifters.swap(replacement);
+    }
+    activePitchMode.store(mode);
+    preparedPitchRate = currentSampleRate;
+}
+
+void MultiSamplomaticAudioProcessor::applyVoiceBend(Voice& voice, double bendRatio)
+{
+    const double pitched = voice.baseIncrement * bendRatio;
+    voice.pitchRatio = pitched / voice.sourceStep;
+    voice.increment = (voice.keepsLength ? voice.sourceStep : pitched)
+        * (slots[(size_t)voice.slot].reverse.load() ? -1.0 : 1.0);
+}
+
+// Reads one interpolated frame at the original pitch and advances position, following
+// the same trim, loop and crossfade rules as classic playback. Silent outside the region.
+void MultiSamplomaticAudioProcessor::readSourceFrame(const SampleData& sample, const PlaybackRegion& region, double& position, double step, float& left, float& right)
+{
+    const double length = region.loopLast - region.loopFirst;
+    double phase = region.reverse ? region.loopLast - 1.0 - position : position - region.loopFirst;
+    if (region.looping && phase >= length)
+    {
+        const double skip = region.crossfading ? region.fade : 0.0;
+        phase = skip + std::fmod(phase - length, length - skip);
+        position = region.reverse ? region.loopLast - 1.0 - phase : region.loopFirst + phase;
+    }
+    left = right = 0.0f;
+    if (position > region.first - 1.0 && position < region.last)
+    {
+        const bool inLoop = region.looping && phase >= 0.0;
+        const int low = inLoop ? region.loopFirst : region.first;
+        const int high = (inLoop ? region.loopLast : region.last) - 1;
+        const auto read = [&](int channel, double at)
+        {
+            const auto* data = sample.audio.getReadPointer(channel);
+            const int i = (int)std::floor(at);
+            const float t = (float)(at - i);
+            const auto get = [&](int index) { return data[juce::jlimit(low, high, index)]; };
+            const float a = get(i - 1), b = get(i), c = get(i + 1), d = get(i + 2);
+            return b + 0.5f * t * (c - a + t * (2.0f * a - 5.0f * b + 4.0f * c - d + t * (3.0f * (b - c) + d - a)));
+        };
+        const double incoming = phase - (length - region.fade);
+        const bool blending = inLoop && region.crossfading && incoming > 0.0;
+        const float mix = blending ? (float)juce::jlimit(0.0, 1.0, incoming / region.fade) : 0.0f;
+        const double other = region.reverse ? region.loopLast - 1.0 - incoming : region.loopFirst + incoming;
+        const auto readMixed = [&](int channel)
+        {
+            const float value = read(channel, position);
+            return blending ? value * (1.0f - mix) + read(channel, other) * mix : value;
+        };
+        left = readMixed(0);
+        right = sample.audio.getNumChannels() > 1 ? readMixed(1) : left;
+    }
+    position += region.reverse ? -step : step;
+}
+
+void MultiSamplomaticAudioProcessor::readPitchShiftedFrame(Voice& voice, const SampleData& sample, const PlaybackRegion& region, float& left, float& right)
+{
+    // Unshifted notes bypass the shifter: they stay free of its artefacts and CPU cost.
+    if (!voice.shifting && std::abs(voice.pitchRatio - 1.0) < 1.0e-6)
+    {
+        double position = voice.position;
+        readSourceFrame(sample, region, position, voice.sourceStep, left, right);
+        voice.shiftMix = 0.0f; // a later pitch bend has to fade the shifter in
+        return;
+    }
+
+    auto& shifter = (*pitchShifters)[(size_t)(&voice - voices.data())];
+    if (!voice.shifting)
+    {
+        voice.shifting = true;
+        shifter.engine->Reset();
+        shifter.engine->set_shift(voice.pitchRatio);
+        shifter.ratio = voice.pitchRatio;
+        shifter.readPosition = voice.position;
+        shifter.next = shifter.available = 0;
+    }
+    if (shifter.next >= shifter.available)
+    {
+        if (shifter.ratio != voice.pitchRatio)
+        {
+            shifter.ratio = voice.pitchRatio;
+            shifter.engine->set_shift(voice.pitchRatio);
+        }
+        shifter.next = shifter.available = 0;
+        // Bounded so that an engine which never answers cannot stall the audio thread.
+        for (int fed = 0; fed < (1 << 17); fed += 64)
+        {
+            shifter.available = shifter.engine->GetSamples((int)shifter.frames.size() / 2, shifter.frames.data());
+            if (shifter.available > 0) break;
+            auto* input = shifter.engine->GetBuffer(64);
+            if (input == nullptr) break;
+            for (int i = 0; i < 64; ++i)
+            {
+                float l, r;
+                readSourceFrame(sample, region, shifter.readPosition, voice.sourceStep, l, r);
+                input[2 * i] = l;
+                input[2 * i + 1] = r;
+            }
+            shifter.engine->BufferDone(64);
+        }
+    }
+    float shiftedLeft = 0.0f, shiftedRight = 0.0f;
+    if (shifter.next < shifter.available)
+    {
+        shiftedLeft = (float)shifter.frames[(size_t)(2 * shifter.next)];
+        shiftedRight = (float)shifter.frames[(size_t)(2 * shifter.next + 1)];
+        ++shifter.next;
+    }
+    if (voice.shiftMix < 1.0f)
+    {
+        double position = voice.position;
+        readSourceFrame(sample, region, position, voice.sourceStep, left, right);
+        voice.shiftMix = juce::jmin(1.0f, voice.shiftMix + 1.0f / (0.005f * (float)currentSampleRate));
+        shiftedLeft = left + voice.shiftMix * (shiftedLeft - left);
+        shiftedRight = right + voice.shiftMix * (shiftedRight - right);
+    }
+    left = shiftedLeft;
+    right = shiftedRight;
 }
 
 void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -985,7 +1158,7 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
             const int wheel = pitchWheelValues[(size_t)(v.midiChannel - 1)].load();
             const double slotBendRange = (double)juce::jlimit(0.0f, 24.0f, slots[(size_t)v.slot].bendRange.load());
             const double bend = ((double)wheel - 8192.0) / 8192.0 * slotBendRange;
-            v.increment = v.baseIncrement * std::pow(2.0, bend / 12.0) * (slots[(size_t)v.slot].reverse.load() ? -1.0 : 1.0);
+            applyVoiceBend(v, std::pow(2.0, bend / 12.0));
         }
 
     const float masterSmooth = 1.0f - std::exp(-1.0f / (0.015f * (float)currentSampleRate));
@@ -1015,8 +1188,7 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
                     {
                         const double slotBendRange = (double)juce::jlimit(0.0f, 24.0f, slots[(size_t)v.slot].bendRange.load());
                         const double bend = ((double)wheel - 8192.0) / 8192.0 * slotBendRange;
-                        const double bendRatio = std::pow(2.0, bend / 12.0);
-                        v.increment = v.baseIncrement * bendRatio * (slots[(size_t)v.slot].reverse.load() ? -1.0 : 1.0);
+                        applyVoiceBend(v, std::pow(2.0, bend / 12.0));
                     }
             }
             else if (message.isNoteOff())
@@ -1154,7 +1326,9 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
             const float rightGain = gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
             float l = sample->audio.getSample(0, pos);
             float r = sample->audio.getNumChannels() > 1 ? sample->audio.getSample(1, pos) : l;
-            if (crossfading && phase >= 0.0)
+            if (voice.keepsLength)
+                readPitchShiftedFrame(voice, *sample, { firstSample, lastSampleExclusive, loopFirst, loopLast, fade, looping, crossfading, reversePlayback }, l, r);
+            else if (crossfading && phase >= 0.0)
             {
                 auto read = [&](int channel, double p) {
                     const double index = juce::jlimit((double)loopFirst, (double)(loopLast - 1), reversePlayback ? loopLast - 1.0 - p : loopFirst + p);
@@ -1363,6 +1537,7 @@ void MultiSamplomaticAudioProcessor::getStateInformation(juce::MemoryBlock& dest
     xml.setAttribute("globalFilterCutoff", globalFilterCutoff.load());
     xml.setAttribute("globalFilterResonance", globalFilterResonance.load());
     xml.setAttribute("pitchBendRange", pitchBendRange.load());
+    xml.setAttribute("pitchShiftMode", pitchMode.load());
     xml.setAttribute("midiFollowSelection", midiFollowSelection.load());
     copyXmlToBinary(xml, dest);
 }
@@ -1501,6 +1676,7 @@ void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int s
     globalFilterCutoff.store((float)xml->getDoubleAttribute("globalFilterCutoff", 12000.0));
     globalFilterResonance.store((float)xml->getDoubleAttribute("globalFilterResonance", 0.707));
     pitchBendRange.store(juce::jlimit(0.0f, 24.0f, (float)xml->getDoubleAttribute("pitchBendRange", 24.0)));
+    setPitchMode(xml->getIntAttribute("pitchShiftMode", classicPitchMode));
     midiFollowSelection.store(xml->getBoolAttribute("midiFollowSelection", true));
     mappingOpen.store(xml->getBoolAttribute("mappingOpen", false));
     mappingHeight.store(juce::jlimit(160, 420, xml->getIntAttribute("mappingHeight", 240)));

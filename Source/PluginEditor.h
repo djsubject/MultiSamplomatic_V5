@@ -123,6 +123,9 @@ private:
     void applyLayoutSize();
     void saveLayoutPreference();
     void showLayoutMenu();
+    void showPitchModeMenu();
+    void refreshPitchModeButton();
+    int shownPitchMode = 0, shownActivePitchMode = 0;
     bool keyPressed(const juce::KeyPress&) override;
     void velocityAction(int action);
     void timerCallback() override;
@@ -275,6 +278,8 @@ private:
     juce::Label lowVelocityLabel, highVelocityLabel;
     MultiSamplomaticFineSlider polyphonySlider;
     juce::ComboBox filterModeBox, filterTypeBox;
+    juce::Label pitchModeLabel;
+    juce::TextButton pitchModeButton;
     juce::Label masterVolumeLabel, masterPanLabel;
     MultiSamplomaticFineSlider masterVolumeSlider, masterPanSlider;
     MultiSamplomaticFineSlider filterCutoffSlider, filterResonanceSlider;

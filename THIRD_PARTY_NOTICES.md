@@ -21,4 +21,8 @@ Official references:
 - AGPLv3: https://www.gnu.org/licenses/agpl-3.0.en.html
 - 0BSD: https://spdx.org/licenses/0BSD.html
 
+## REAPER SDK interface declarations
+
+`Source/ReaperPitchShift.h` and `Source/ReaperPitchShift.cpp` contain a reduced, altered version of two interface declarations (`IReaperPitchShift` and `IReaperHostApplication`) from the [REAPER SDK](https://github.com/justinfrankel/reaper-sdk), Copyright (C) Cockos Incorporated, under the licence in [licenses/REAPER-SDK-LICENSE.txt](licenses/REAPER-SDK-LICENSE.txt). The pitch shifting engines themselves (élastique, SoundTouch, Rubber Band and others) are part of REAPER; they are requested from the running host and are not included, linked or distributed here.
+
 REAPER is a product of Cockos. The optional original Lua scripts call REAPER's ReaScript API; the host itself is not distributed here. The screenshots illustrate the workflow and no audio sample content is distributed.

@@ -18,3 +18,6 @@ Final package smoke test pending. Use project copies and retain Alpha 8 as fallb
 - [ ] Verify independent loops, WAV loop import and zero snap.
 - [ ] Verify choke, all RR modes, mute/solo and audition.
 - [ ] Verify all four filter types and anti-click behaviour.
+- [ ] Verify PITCH MODE: length kept when transposing, loops, reverse, pitch bend, undo/redo, project and kit recall; Classic unchanged.
+- [ ] Verify Same as REAPER project: follows Project Settings changes, including with several project tabs open.
+- [ ] Open a project saved with a REAPER pitch mode in another host; verify Classic playback and that the choice is retained.

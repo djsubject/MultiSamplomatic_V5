@@ -8,8 +8,11 @@
 #include <algorithm>
 #include <deque>
 #include <unordered_set>
+#include "ReaperPitchShift.h"
 
-class MultiSamplomaticAudioProcessor final : public juce::AudioProcessor
+class MultiSamplomaticAudioProcessor final : public juce::AudioProcessor,
+                                             private juce::VST3ClientExtensions,
+                                             private juce::Timer
 {
 public:
     static constexpr int numSlots = 128;
@@ -68,7 +71,7 @@ public:
     };
 
     MultiSamplomaticAudioProcessor();
-    ~MultiSamplomaticAudioProcessor() override = default;
+    ~MultiSamplomaticAudioProcessor() override { stopTimer(); }
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -88,6 +91,8 @@ public:
     void setCurrentProgram(int) override {}
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String&) override {}
+
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override { return this; }
 
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
@@ -129,6 +134,15 @@ public:
     std::atomic<float> globalFilterCutoff { 12000.0f };
     std::atomic<float> globalFilterResonance { 0.707f };
     std::atomic<float> pitchBendRange { 24.0f }; // semitones in either direction; 0 disables pitch bend
+    // How notes are transposed: classicPitchMode resamples (pitch and length change together);
+    // projectPitchMode follows the REAPER project's default pitch shift mode; any other value is
+    // a REAPER pitch shifter, (mode << 16) + submode. REAPER's pitch shifters keep the length.
+    // A mode this host cannot provide is remembered but plays as classic.
+    static constexpr int classicPitchMode = -1, projectPitchMode = -2;
+    int getPitchMode() const noexcept { return pitchMode.load(); }
+    int getActivePitchMode() const noexcept { return activePitchMode.load(); } // what is really used: classic or a pitch shifter
+    void setPitchMode(int mode);
+    const ReaperPitchShiftApi& getReaperPitchShift() const noexcept { return reaperPitchShift; }
     std::atomic<bool> midiFollowSelection { true }; // MIDI notes select their corresponding GUI lane
     std::atomic<int> lastMidiTriggeredSlot { -1 };
     std::atomic<unsigned int> midiTriggerSerial { 0 };
@@ -192,6 +206,30 @@ private:
         float releaseStep = 0.0f;
         int terminationRemaining = 0, terminationTotal = 0;
         int stage = 0; // 0 off, 1 attack, 2 decay, 3 sustain, 4 release
+        // Length-preserving playback: position runs at the original speed and pitchRatio
+        // is applied by this voice's entry in pitchShifters.
+        bool keepsLength = false;
+        double sourceStep = 1.0;
+        double pitchRatio = 1.0;
+        bool shifting = false;
+        float shiftMix = 1.0f;
+    };
+
+    // Reads ahead of its voice so that the shifter's latency is never heard.
+    struct PitchShifter
+    {
+        std::unique_ptr<IReaperPitchShift> engine;
+        double readPosition = 0.0;
+        double ratio = 1.0;
+        int next = 0, available = 0;
+        std::array<double, 64> frames {}; // interleaved stereo
+    };
+
+    struct PlaybackRegion
+    {
+        int first = 0, last = 1, loopFirst = 0, loopLast = 1;
+        double fade = 0.0;
+        bool looping = false, crossfading = false, reverse = false;
     };
 
     struct SlotSnapshot
@@ -225,6 +263,7 @@ private:
         int globalFilterType = 0, globalCutoffCC = -1, globalResonanceCC = -1;
         int globalCutoffRange = 10100, globalResonanceRange = 10100;
         float globalFilterCutoff = 12000.0f, globalFilterResonance = 0.707f, pitchBendRange = 24.0f;
+        int pitchMode = classicPitchMode;
     };
     UndoSnapshot makeUndoSnapshot() const;
     void restoreUndoSnapshot(const UndoSnapshot& snapshot);
@@ -234,6 +273,19 @@ private:
     static constexpr size_t maxUndoRetainedAudioBytes = 256u * 1024u * 1024u;
     std::array<Slot, numSlots> slots;
     std::array<Voice, 64> voices;
+    using PitchShifters = std::array<PitchShifter, 64>; // one per voice
+    std::unique_ptr<PitchShifters> pitchShifters; // null while playing classic; swapped under the callback lock
+    std::atomic<int> pitchMode { classicPitchMode };
+    ReaperPitchShiftApi reaperPitchShift;
+    std::atomic<int> activePitchMode { classicPitchMode };
+    double preparedPitchRate = 0.0;
+    juce::CriticalSection pitchShifterUpdateLock; // always taken before the callback lock
+    void timerCallback() override { updatePitchShifters(); } // notices changes of the project's default mode
+    void setIHostApplication(Steinberg::FUnknown* host) override;
+    void updatePitchShifters();
+    void applyVoiceBend(Voice& voice, double bendRatio);
+    static void readSourceFrame(const SampleData& sample, const PlaybackRegion& region, double& position, double step, float& left, float& right);
+    void readPitchShiftedFrame(Voice& voice, const SampleData& sample, const PlaybackRegion& region, float& left, float& right);
     juce::AudioFormatManager formatManager;
     float smoothedMasterGain = 1.0f, smoothedMasterPan = 0.0f;
     double currentSampleRate = 44100.0;

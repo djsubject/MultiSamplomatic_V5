@@ -30,6 +30,8 @@ public:
         juce::AudioBuffer<float> audio;
         double sourceRate = 44100.0;
         juce::String path;
+        juce::Time modified;
+        juce::int64 fileSize = 0;
     };
 
     struct Slot
@@ -329,6 +331,7 @@ private:
     std::mt19937 rrRandom { std::random_device{}() };
     void resetRRHistory();
     static constexpr int maxChunk = 64;
+    std::shared_ptr<const SampleData> readSample(const juce::File& file);
     void setSlotSample(int index, std::shared_ptr<const SampleData> sample);
     void handleMidiEvent(const juce::MidiMessageMetadata& event, bool& cancelAudition);
     void renderChunk(juce::AudioBuffer<float>& buffer, int firstFrame, int numFrames);

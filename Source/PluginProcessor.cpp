@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstring>
 #include <cstdint>
+#include <limits>
 #include <algorithm>
 #include "PluginEditor.h"
 
@@ -542,20 +543,42 @@ void MultiSamplomaticAudioProcessor::setSlotSample(int index, std::shared_ptr<co
     sample = std::atomic_exchange(&slots[(size_t)index].sample, sample);
 }
 
+// Returns the audio of a slot that already uses the same, unchanged file, or decodes the file.
+std::shared_ptr<const MultiSamplomaticAudioProcessor::SampleData> MultiSamplomaticAudioProcessor::readSample(const juce::File& file)
+{
+    const auto path = file.getFullPathName();
+    const auto modified = file.getLastModificationTime();
+    const auto size = file.getSize();
+    for (const auto& slot : slots)
+        if (auto loaded = std::atomic_load(&slot.sample); loaded != nullptr && loaded->audio.getNumSamples() > 0
+            && loaded->path == path && loaded->modified == modified && loaded->fileSize == size)
+            return loaded;
+
+    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->lengthInSamples > std::numeric_limits<int>::max()
+        || reader->numChannels == 0) return {};
+    auto data = std::make_shared<SampleData>();
+    data->audio.setSize((int) juce::jmin(2u, reader->numChannels), (int) reader->lengthInSamples);
+    // Reject files that open but fail during decoding (including compressed formats).
+    if (!reader->read(&data->audio, 0, (int) reader->lengthInSamples, 0, true, true)) return {};
+    // Floating-point files can contain invalid values, which must never reach the host's mixer.
+    for (int channel = 0; channel < data->audio.getNumChannels(); ++channel)
+    {
+        auto* samples = data->audio.getWritePointer(channel);
+        std::replace_if(samples, samples + data->audio.getNumSamples(), [](float value) { return !std::isfinite(value); }, 0.0f);
+    }
+    data->sourceRate = reader->sampleRate;
+    data->path = path;
+    data->modified = modified;
+    data->fileSize = size;
+    return data;
+}
+
 bool MultiSamplomaticAudioProcessor::loadSample(int index, const juce::File& file)
 {
     if (index < 0 || index >= numSlots || !file.existsAsFile()) return false;
-    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
-    if (reader == nullptr || reader->lengthInSamples <= 0) return false;
-
-    auto data = std::make_shared<SampleData>();
-    data->audio.setSize((int) juce::jmin((unsigned int) 2, reader->numChannels),
-                        (int) reader->lengthInSamples);
-    // Reject files that open but fail during decoding (including compressed formats).
-    if (!reader->read(&data->audio, 0, (int) reader->lengthInSamples, 0, true, true))
-        return false;
-    data->sourceRate = reader->sampleRate;
-    data->path = file.getFullPathName();
+    const auto data = readSample(file);
+    if (data == nullptr) return false;
     setSlotSample(index, data);
     slotWasAssigned[(size_t)index].store(true);
     // Always expose one empty lane after the highest loaded slot.
@@ -567,13 +590,8 @@ bool MultiSamplomaticAudioProcessor::loadSample(int index, const juce::File& fil
 bool MultiSamplomaticAudioProcessor::locateMissingSamples(const juce::String& originalPath, const juce::File& file, bool recordUndo, int onlySlot)
 {
     if (originalPath.isEmpty() || !file.existsAsFile()) return false;
-    std::unique_ptr<juce::AudioFormatReader> reader(formatManager.createReaderFor(file));
-    if (!reader || reader->lengthInSamples <= 0 || reader->lengthInSamples > 2147483647 || reader->numChannels == 0) return false;
-    auto data = std::make_shared<SampleData>();
-    data->audio.setSize((int) juce::jmin(2u, reader->numChannels), (int) reader->lengthInSamples);
-    if (!reader->read(&data->audio, 0, (int) reader->lengthInSamples, 0, true, true)) return false;
-    data->sourceRate = reader->sampleRate;
-    data->path = file.getFullPathName();
+    const auto data = readSample(file);
+    if (data == nullptr) return false;
     std::array<bool, numSlots> targets {};
     bool found = false;
     for (int i = 0; i < numSlots; ++i)

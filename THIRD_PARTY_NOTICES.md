@@ -21,6 +21,10 @@ Official references:
 - AGPLv3: https://www.gnu.org/licenses/agpl-3.0.en.html
 - 0BSD: https://spdx.org/licenses/0BSD.html
 
+## Inter typeface
+
+`Source/ui/fonts/Inter-Regular.ttf` and `Source/ui/fonts/Inter-SemiBold.ttf` are altered versions of [Inter](https://github.com/rsms/inter) 4.1, Copyright (c) 2016 The Inter Project Authors, under the SIL Open Font License 1.1 in [licenses/INTER-OFL-1.1.txt](licenses/INTER-OFL-1.1.txt). They contain fewer characters, use digits of equal width by default and have no hinting. They are embedded in the plug-in for its new window.
+
 ## REAPER SDK interface declarations
 
 `Source/ReaperPitchShift.h` and `Source/ReaperPitchShift.cpp` contain a reduced, altered version of two interface declarations (`IReaperPitchShift` and `IReaperHostApplication`) from the [REAPER SDK](https://github.com/justinfrankel/reaper-sdk), Copyright (C) Cockos Incorporated, under the licence in [licenses/REAPER-SDK-LICENSE.txt](licenses/REAPER-SDK-LICENSE.txt). The pitch shifting engines themselves (élastique, SoundTouch, Rubber Band and others) are part of REAPER; they are requested from the running host and are not included, linked or distributed here.

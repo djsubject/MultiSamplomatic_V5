@@ -1,0 +1,257 @@
+#include "MainView.h"
+#include "../PluginEditor.h"
+
+namespace ui
+{
+namespace
+{
+    constexpr int topHeight = 48, bottomHeight = 36;
+
+    void styleLabel(juce::Label& label, const juce::String& text, juce::Font f, juce::Colour colour)
+    {
+        label.setText(text, juce::dontSendNotification);
+        label.setFont(f);
+        label.setColour(juce::Label::textColourId, colour);
+        label.setBorderSize({});
+        label.setMinimumHorizontalScale(1.0f);
+        label.setInterceptsMouseClicks(false, false);
+    }
+
+    juce::String panText(double v)
+    {
+        const int n = juce::roundToInt(v);
+        return n == 0 ? "Centre" : (n < 0 ? "L " : "R ") + juce::String(std::abs(n));
+    }
+    double panFromText(const juce::String& text) // "L 30", "30 L", "-30", "R30", "30"
+    {
+        const double n = std::abs(text.retainCharacters("0123456789.").getDoubleValue());
+        return text.containsAnyOf("lL-") ? -n : n;
+    }
+}
+
+MainView::Placeholder::Placeholder()
+{
+    addAndMakeVisible(classic);
+    setPage(Page::map);
+}
+
+void MainView::Placeholder::setPage(Page p)
+{
+    heading = p == Page::map ? "The key map will be here" : p == Page::mixer ? "The mixer will be here" : "The live view will be here";
+    details = "This window is a preview. Until it is finished, edit sounds in the classic window.";
+    repaint();
+}
+
+void MainView::Placeholder::resized()
+{
+    classic.setBounds(getLocalBounds().withSizeKeepingCentre(classic.idealWidth(), 30).translated(0, 48));
+}
+
+void MainView::Placeholder::paint(juce::Graphics& g)
+{
+    g.fillAll(colours::well);
+    auto area = getLocalBounds().withSizeKeepingCentre(getWidth() - 32, 60).translated(0, -16);
+    g.setColour(colours::text); g.setFont(font(20.0f, true));
+    g.drawText(heading, area.removeFromTop(32), juce::Justification::centred, true);
+    g.setColour(colours::textSoft); g.setFont(font(13.0f));
+    g.drawText(details, area.removeFromTop(24), juce::Justification::centred, true);
+}
+
+MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAndFeel) : processor(p), theme(lookAndFeel)
+{
+    setLookAndFeel(&theme);
+    setWantsKeyboardFocus(true);
+    setOpaque(true);
+
+    styleLabel(title, "MultiSamplomatic V5", font(15.0f, true), colours::text);
+    styleLabel(pitchLabel, "Pitch", font(13.0f), colours::textDim);
+    styleLabel(masterLabel, "Master", font(13.0f), colours::textDim);
+    styleLabel(hint, {}, font(12.5f), colours::textDim);
+    hint.setJustificationType(juce::Justification::centred);
+    for (auto* c : { &title, &pitchLabel, &hint, &masterLabel }) addAndMakeVisible(c);
+
+    undoButton.setTooltip("Undo (Ctrl+Z)");
+    redoButton.setTooltip("Redo (Ctrl+Shift+Z)");
+    mapButton.setTooltip("Which key plays what");
+    mixerButton.setTooltip("Compare levels, outputs and groups of all sounds");
+    liveButton.setTooltip("For the stage: large status, nothing to change by accident");
+    followButton.setTooltip("Playing a key selects its sound");
+    sizeButton.setTooltip("Window size and scale");
+    masterBar.setTooltip("Master level (CC 7). Shift is fine, Ctrl-click resets");
+    masterValue.setTooltip("Master level (CC 7). Double-click to type");
+    masterPan.setTooltip("Master pan (CC 10). Double-click to type");
+    pitchButton.showArrow();
+    pitchButton.setTextColour(colours::text);
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &placeholder,
+                                                                       &pitchButton, &followButton, &sizeButton, &masterBar, &masterValue, &masterPan })
+        addAndMakeVisible(c);
+
+    undoButton.onClick = [this] { undoOrRedo(false); };
+    redoButton.onClick = [this] { undoOrRedo(true); };
+    mapButton.onClick = [this] { showPage(Page::map); };
+    mixerButton.onClick = [this] { showPage(Page::mixer); };
+    liveButton.onClick = [this] { showPage(Page::live); };
+    placeholder.classic.onClick = [this] { if (onClassicWindow) onClassicWindow(); };
+    sizeButton.onClick = [this] { if (onSizeMenu) onSizeMenu(sizeButton); };
+    pitchButton.onClick = [this] { showPitchModeMenu(processor, pitchButton, [this] { refresh(); }, &theme); };
+    followButton.onClick = [this]
+    {
+        processor.recordUndoState();
+        processor.midiFollowSelection.store(!processor.midiFollowSelection.load());
+        processor.notifyStateChanged();
+        refresh();
+    };
+
+    for (auto* s : { &masterBar, &masterValue })
+    {
+        s->textFromValueFunction = [](double v) { return juce::String(juce::roundToInt(v)) + " %"; };
+        s->valueFromTextFunction = [](const juce::String& t) { return t.retainCharacters("0123456789.").getDoubleValue(); };
+        s->onEdit = [this, s](bool newGesture)
+        {
+            const float v = (float)s->getValue() / 100.0f;
+            if (juce::exactlyEqual(v, processor.masterVolume.load())) return;
+            if (newGesture) processor.recordMasterUndoState(1);
+            processor.editMasterFromUI(1, v);
+            refresh();
+        };
+    }
+    masterPan.textFromValueFunction = panText;
+    masterPan.valueFromTextFunction = panFromText;
+    masterPan.onEdit = [this](bool newGesture)
+    {
+        const float v = (float)masterPan.getValue() / 100.0f;
+        if (juce::exactlyEqual(v, processor.masterPan.load())) return;
+        if (newGesture) processor.recordMasterUndoState(2);
+        processor.editMasterFromUI(2, v);
+        refresh();
+    };
+
+    showPage(Page::map);
+    shownPitchMode = processor.getPitchMode() - 1; // forces the first text
+    refresh();
+    startTimerHz(20);
+}
+
+void MainView::showPage(Page p)
+{
+    page = p;
+    mapButton.setToggleState(p == Page::map, juce::dontSendNotification);
+    mixerButton.setToggleState(p == Page::mixer, juce::dontSendNotification);
+    liveButton.setToggleState(p == Page::live, juce::dontSendNotification);
+    placeholder.setPage(p);
+}
+
+void MainView::undoOrRedo(bool redo)
+{
+    if (redo) processor.redo(); else processor.undo();
+    refresh();
+}
+
+bool MainView::keyPressed(const juce::KeyPress& key)
+{
+    const auto mods = key.getModifiers();
+    if (mods.isCtrlDown() && !mods.isAltDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z'))
+    {
+        undoOrRedo(mods.isShiftDown()); // consumed even with nothing to undo, so that the host does not undo instead
+        return true;
+    }
+    return false;
+}
+
+// Everything here can also change from outside: automation, MIDI, undo or another project state.
+void MainView::refresh()
+{
+    undoButton.setEnabled(processor.canUndo());
+    redoButton.setEnabled(processor.canRedo());
+    followButton.setToggleState(processor.midiFollowSelection.load(), juce::dontSendNotification);
+    masterBar.show(100.0 * processor.masterVolume.load());
+    masterValue.show(100.0 * processor.masterVolume.load());
+    masterPan.show(100.0 * processor.masterPan.load());
+    if (processor.getPitchMode() != shownPitchMode || processor.getActivePitchMode() != shownActivePitchMode)
+    {
+        shownPitchMode = processor.getPitchMode();
+        shownActivePitchMode = processor.getActivePitchMode();
+        const auto mode = describePitchMode(processor);
+        pitchButton.setButtonText(mode.name);
+        pitchButton.setTitle("Pitch mode: " + mode.name);
+        pitchButton.setTooltip(mode.details.replaceCharacter('\n', ' '));
+        resized();
+    }
+}
+
+juce::String MainView::hintUnderMouse() const
+{
+    auto* c = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+    if (c == nullptr || !isParentOf(c)) return {};
+    for (; c != nullptr && c != this; c = c->getParentComponent())
+        if (auto* client = dynamic_cast<juce::TooltipClient*>(c)) return client->getTooltip();
+    return {};
+}
+
+void MainView::timerCallback()
+{
+    if (!isShowing()) return;
+    refresh();
+    hint.setText(hintUnderMouse(), juce::dontSendNotification);
+}
+
+void MainView::paint(juce::Graphics& g)
+{
+    g.fillAll(colours::base);
+    g.setColour(juce::Colours::black);
+    g.fillRect(0, getHeight() - bottomHeight, getWidth(), 1);
+    g.setColour(colours::well);
+    g.fillRoundedRectangle(pagesArea.toFloat(), 7.0f);
+}
+
+void MainView::resized()
+{
+    auto area = getLocalBounds();
+    auto top = area.removeFromTop(topHeight).reduced(12, 0);
+    auto bottom = area.removeFromBottom(bottomHeight).withTrimmedTop(1);
+    placeholder.setBounds(area);
+
+    const auto place = [](juce::Rectangle<int>& row, juce::Component& c, int width, int height, bool fromRight = false)
+    {
+        c.setBounds((fromRight ? row.removeFromRight(width) : row.removeFromLeft(width)).withSizeKeepingCentre(width, height));
+    };
+    const auto labelWidth = [](const juce::Label& l) { return juce::GlyphArrangement::getStringWidthInt(l.getFont(), l.getText()) + 2; };
+
+    FlatButton* pages[] { &mapButton, &mixerButton, &liveButton };
+    int pagesWidth = 4;
+    for (auto* b : pages) pagesWidth += b->idealWidth();
+    pagesArea = juce::Rectangle<int>(pagesWidth, 30).withCentre({ getWidth() / 2, topHeight / 2 });
+    auto inner = pagesArea.reduced(2);
+    for (auto* b : pages) b->setBounds(inner.removeFromLeft(b->idealWidth()));
+
+    place(top, title, labelWidth(title), 32);
+    top.removeFromLeft(12);
+    place(top, undoButton, undoButton.idealWidth(), 28);
+    top.removeFromLeft(4);
+    place(top, redoButton, redoButton.idealWidth(), 28);
+
+    // The right end stays clear of the corner that resizes the window.
+    bottom.removeFromLeft(12); bottom.removeFromRight(20);
+    place(bottom, sizeButton, sizeButton.idealWidth(), 28, true);
+    bottom.removeFromRight(8);
+    place(bottom, masterPan, 52, 22, true);
+    bottom.removeFromRight(4);
+    place(bottom, masterValue, 48, 22, true);
+    bottom.removeFromRight(8);
+    place(bottom, masterBar, 96, 20, true);
+    bottom.removeFromRight(8);
+    place(bottom, masterLabel, labelWidth(masterLabel), 20, true);
+    bottom.removeFromRight(12);
+
+    place(bottom, pitchLabel, labelWidth(pitchLabel), 20);
+    bottom.removeFromLeft(4);
+    const int followWidth = followButton.idealWidth();
+    place(bottom, pitchButton, juce::jlimit(60, juce::jmax(60, bottom.getWidth() - followWidth - 8), pitchButton.idealWidth()), 28);
+    bottom.removeFromLeft(8);
+    place(bottom, followButton, followWidth, 28);
+    bottom.removeFromLeft(12);
+    hint.setBounds(bottom);
+    hint.setVisible(bottom.getWidth() >= 140);
+    repaint();
+}
+}

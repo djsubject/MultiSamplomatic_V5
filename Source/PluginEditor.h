@@ -2,6 +2,12 @@
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 
+// Shared by the classic and the new window.
+juce::PropertiesFile::Options layoutOptions(); // the user's window settings, not part of a project
+juce::Point<int> availableEditorSizeFor(const juce::Component& editor);
+struct PitchModeText { juce::String name, details; };
+PitchModeText describePitchMode(const MultiSamplomaticAudioProcessor&);
+void showPitchModeMenu(MultiSamplomaticAudioProcessor&, juce::Component& target, std::function<void()> onChange, juce::LookAndFeel* = nullptr);
 
 class MultiSamplomaticFineSlider final : public juce::Slider
 {
@@ -112,6 +118,7 @@ public:
     ~MultiSamplomaticAudioProcessorEditor() override;
     void paint(juce::Graphics&) override;
     void resized() override;
+    std::function<void()> onShowNewWindow;
 private:
     juce::Component layoutContent;
     float fitScale = 1.0f;

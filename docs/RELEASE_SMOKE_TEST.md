@@ -15,6 +15,7 @@ Final package smoke test pending. Use project copies and retain Alpha 8 as fallb
 - [ ] Export portable kit twice; verify unique folders, shared source deduplication and filename collision protection.
 - [ ] Move portable folder, make originals unavailable, reload and verify sound/settings.
 - [ ] Test Compact/Classic and Windows REAPER bridge import.
+- [ ] Switch between the classic and the new window; verify that the project is unchanged and that size and scale are remembered.
 
 - [ ] Verify independent loops, WAV loop import and zero snap.
 - [ ] Verify choke, all RR modes, mute/solo and audition.

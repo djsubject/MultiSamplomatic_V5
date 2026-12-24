@@ -5,7 +5,7 @@
 #include <limits>
 #include <utility>
 #include <algorithm>
-#include "PluginEditor.h"
+#include "ui/PluginWindow.h"
 
 
 
@@ -1722,7 +1722,7 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
 
 juce::AudioProcessorEditor* MultiSamplomaticAudioProcessor::createEditor()
 {
-    return new MultiSamplomaticAudioProcessorEditor(*this);
+    return new ui::PluginWindow(*this);
 }
 
 MultiSamplomaticAudioProcessor::WaveformView MultiSamplomaticAudioProcessor::getWaveformView(const juce::String& path) const

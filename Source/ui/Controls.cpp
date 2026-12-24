@@ -1,0 +1,178 @@
+#include "Controls.h"
+
+namespace ui
+{
+namespace
+{
+    constexpr float iconSize = 16.0f;
+
+    juce::Path arrowPath() // pointing down, on a 16 x 16 grid
+    {
+        juce::Path p; p.startNewSubPath(4, 6); p.lineTo(8, 10); p.lineTo(12, 6); return p;
+    }
+    juce::Path undoPath()
+    {
+        juce::Path p;
+        p.startNewSubPath(6, 3); p.lineTo(3, 6); p.lineTo(6, 9);
+        p.startNewSubPath(3, 6); p.lineTo(9, 6);
+        p.addCentredArc(9, 10, 4, 4, 0, 0, juce::MathConstants<float>::pi);
+        p.lineTo(7, 14);
+        return p;
+    }
+    void strokeIcon(juce::Graphics& g, juce::Path path, juce::Point<float> corner)
+    {
+        g.strokePath(path, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
+                     juce::AffineTransform::translation(corner));
+    }
+}
+
+FlatButton::FlatButton(const juce::String& name, Style s, Icon i) : juce::Button(name), style(s), icon(i)
+{
+    setButtonText(name);
+    setMouseClickGrabsKeyboardFocus(false); // keys keep working in the map after a click here
+}
+
+juce::Font FlatButton::labelFont() const
+{
+    return font(13.0f, style == Style::solid || (style == Style::segment && getToggleState()));
+}
+
+int FlatButton::idealWidth() const
+{
+    if (icon != Icon::none) return 32;
+    const int padding = style == Style::segment ? 28 : style == Style::solid ? 24 : 16;
+    // A segment becomes semi-bold when chosen: always leave room for that.
+    const auto widest = style == Style::segment ? font(13.0f, true) : labelFont();
+    return juce::GlyphArrangement::getStringWidthInt(widest, getButtonText()) + padding + 1 + (arrow ? 20 : 0);
+}
+
+void FlatButton::paintButton(juce::Graphics& g, bool over, bool down)
+{
+    const auto area = getLocalBounds().toFloat();
+    const bool on = getToggleState();
+    if (style == Style::solid) { g.setColour(over || down ? juce::Colour(0xff3d444d) : colours::strong); g.fillRoundedRectangle(area, 5.0f); }
+    else if (style == Style::segment && on) { g.setColour(colours::strong); g.fillRoundedRectangle(area, 5.0f); }
+    else if (over || down) { g.setColour(colours::raised); g.fillRoundedRectangle(area, 5.0f); }
+
+    const bool bright = style == Style::solid || (style == Style::segment && on) || over;
+    auto colour = style == Style::plain && on ? colours::accent : bright ? colours::text : textColour;
+    if (!isEnabled()) colour = colour.withMultipliedAlpha(0.35f);
+    g.setColour(colour);
+
+    if (icon != Icon::none)
+    {
+        auto path = undoPath();
+        if (icon == Icon::redo) path.applyTransform(juce::AffineTransform::scale(-1.0f, 1.0f).translated(iconSize, 0.0f));
+        strokeIcon(g, path, { (area.getWidth() - iconSize) / 2, (area.getHeight() - iconSize) / 2 });
+    }
+    else
+    {
+        auto textArea = getLocalBounds().reduced(style == Style::plain ? 8 : 12, 0);
+        if (arrow) textArea.removeFromRight(20);
+        g.setFont(labelFont());
+        g.drawText(getButtonText(), textArea, arrow ? juce::Justification::centredLeft : juce::Justification::centred, true);
+        if (arrow) strokeIcon(g, arrowPath(), { (float)textArea.getRight() + 4.0f, (area.getHeight() - iconSize) / 2 });
+    }
+    if (hasKeyboardFocus(false)) { g.setColour(colours::accent); g.drawRoundedRectangle(area.reduced(1.0f), 5.0f, 2.0f); }
+}
+
+ValueSlider::ValueSlider(const juce::String& name, Style s, double low, double high, double interval, double reset)
+    : juce::Slider(name), style(s), resetValue(reset)
+{
+    setSliderStyle(juce::Slider::LinearHorizontal);
+    setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
+    setRange(low, high, interval);
+    setTitle(name);
+    setMouseClickGrabsKeyboardFocus(false);
+    setMouseCursor(style == Style::bar ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::UpDownResizeCursor);
+}
+
+ValueSlider::~ValueSlider() { if (editor) editor->removeListener(this); }
+
+void ValueSlider::show(double value)
+{
+    if (!held && editor == nullptr) setValue(value, juce::dontSendNotification);
+}
+
+void ValueSlider::valueChanged()
+{
+    if (onEdit) onEdit(!held || !changed);
+    changed = true;
+}
+
+void ValueSlider::paint(juce::Graphics& g)
+{
+    const auto area = getLocalBounds().toFloat();
+    if (style == Style::text)
+    {
+        if (isMouseOverOrDragging()) { g.setColour(colours::strong); g.fillRoundedRectangle(area, 4.0f); }
+        g.setColour(colours::text); g.setFont(font(13.0f));
+        g.drawText(getTextFromValue(getValue()), getLocalBounds(), juce::Justification::centred, false);
+        return;
+    }
+    const auto track = area.withSizeKeepingCentre(area.getWidth(), 4.0f);
+    g.setColour(colours::well); g.fillRoundedRectangle(track, 2.0f);
+    const auto proportion = (float)valueToProportionOfLength(getValue());
+    g.setColour(isMouseOverOrDragging() ? colours::text : colours::textDim);
+    g.fillRoundedRectangle(track.withWidth(track.getWidth() * proportion), 2.0f);
+}
+
+void ValueSlider::mouseDown(const juce::MouseEvent& e)
+{
+    if (!e.mods.isLeftButtonDown() || editor) return;
+    held = true; changed = false; exact = getValue(); last = e.position;
+    if (e.mods.isCtrlDown()) { exact = resetValue; setValue(exact, juce::sendNotificationSync); }
+    repaint();
+}
+
+void ValueSlider::move(double amount)
+{
+    const auto range = getRange();
+    exact = range.clipValue(exact + amount * range.getLength());
+    setValue(exact, juce::sendNotificationSync);
+}
+
+void ValueSlider::mouseDrag(const juce::MouseEvent& e)
+{
+    if (!held) return;
+    const auto moved = e.position - last;
+    last = e.position;
+    // A bar follows the pointer sideways; a number is usually dragged up and down, but both work.
+    const float pixels = style == Style::bar ? moved.x : moved.x - moved.y;
+    if (pixels != 0.0f) move(pixels / fullRangePixels * (e.mods.isShiftDown() ? 0.1 : 1.0));
+}
+
+void ValueSlider::mouseUp(const juce::MouseEvent&) { held = false; repaint(); }
+
+void ValueSlider::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (held) move((wheel.deltaY > 0 ? 0.01 : wheel.deltaY < 0 ? -0.01 : 0.0) * (e.mods.isShiftDown() ? 0.1 : 1.0));
+    else juce::Component::mouseWheelMove(e, wheel);
+}
+
+void ValueSlider::mouseDoubleClick(const juce::MouseEvent& e)
+{
+    if (editor || !e.mods.isLeftButtonDown() || e.mods.isCtrlDown() || style != Style::text) return;
+    held = false;
+    editor = std::make_unique<juce::TextEditor>();
+    editor->setFont(font(13.0f)); editor->setJustification(juce::Justification::centred);
+    editor->setText(getTextFromValue(getValue()), false);
+    editor->addListener(this);
+    addAndMakeVisible(*editor); editor->setBounds(getLocalBounds());
+    editor->grabKeyboardFocus(); editor->selectAll();
+}
+
+void ValueSlider::finishTyping(bool accept)
+{
+    if (!editor) return;
+    // The editor is on the call stack here, so it is deleted later; no second call may reach it.
+    auto old = std::shared_ptr<juce::TextEditor>(std::move(editor));
+    old->removeListener(this);
+    const auto text = old->getText();
+    old->setVisible(false);
+    juce::MessageManager::callAsync([old] {});
+    if (accept && text.containsAnyOf("0123456789") && text != getTextFromValue(getValue())) setValue(getValueFromText(text), juce::sendNotificationSync);
+    if (auto* parent = getParentComponent()) parent->grabKeyboardFocus();
+    repaint();
+}
+}

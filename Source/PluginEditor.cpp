@@ -692,7 +692,6 @@ void MultiSamplomaticADSRComponent::mouseUp(const juce::MouseEvent&)
     dragPoint = 0; editRecorded = false;
 }
 
-namespace {
 juce::PropertiesFile::Options layoutOptions()
 {
     juce::PropertiesFile::Options o;
@@ -701,21 +700,22 @@ juce::PropertiesFile::Options layoutOptions()
     o.folderName = "Open Audio Tools";
     return o;
 }
-}
 
-juce::Point<int> MultiSamplomaticAudioProcessorEditor::availableEditorSize() const
+juce::Point<int> availableEditorSizeFor(const juce::Component& editor)
 {
     const auto& displays = juce::Desktop::getInstance().getDisplays();
-    auto* display = isShowing() ? displays.getDisplayForRect(getScreenBounds())
-                                : displays.getDisplayForPoint(juce::Desktop::getMousePosition());
+    auto* display = editor.isShowing() ? displays.getDisplayForRect(editor.getScreenBounds())
+                                       : displays.getDisplayForPoint(juce::Desktop::getMousePosition());
     const auto area = display != nullptr ? display->userArea : juce::Rectangle<int>(0, 0, 1920, 1080);
     // The host can apply a separate transform to the editor after construction.
     // Use the larger scale as a conservative bound, not their product.
-    const float hostScale = juce::Component::getApproximateScaleFactorForComponent(this);
+    const float hostScale = juce::Component::getApproximateScaleFactorForComponent(&editor);
     const float dpi = juce::jmax(1.0f, juce::jmax(hostScale, display != nullptr ? (float)display->scale : 1.0f));
     return { juce::jmax(1, (int)std::floor((area.getWidth() - 32) / dpi)),
              juce::jmax(1, (int)std::floor((area.getHeight() - 100) / dpi)) };
 }
+
+juce::Point<int> MultiSamplomaticAudioProcessorEditor::availableEditorSize() const { return availableEditorSizeFor(*this); }
 
 void MultiSamplomaticAudioProcessorEditor::applyLayoutSize()
 {
@@ -761,8 +761,14 @@ void MultiSamplomaticAudioProcessorEditor::showLayoutMenu()
     juce::PopupMenu menu;
     menu.addItem(1, "Compact layout", true, compactLayout);
     menu.addItem(2, "Classic layout", true, !compactLayout);
+    if (onShowNewWindow)
+    {
+        menu.addSeparator();
+        menu.addItem(3, "New window (preview)");
+    }
     juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor> safe(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&title), [safe](int result) {
+        if (safe != nullptr && result == 3) { safe->onShowNewWindow(); return; }
         if (safe == nullptr || result == 0 || safe->compactLayout == (result == 1)) return;
         safe->saveLayoutPreference();
         safe->compactLayout = result == 1;
@@ -771,7 +777,7 @@ void MultiSamplomaticAudioProcessorEditor::showLayoutMenu()
     });
 }
 
-void MultiSamplomaticAudioProcessorEditor::showPitchModeMenu()
+void showPitchModeMenu(MultiSamplomaticAudioProcessor& processor, juce::Component& target, std::function<void()> onChange, juce::LookAndFeel* lookAndFeel)
 {
     // Menu IDs are the pitch mode + 3, because 0 means that the menu was dismissed.
     constexpr int idOffset = 3;
@@ -781,6 +787,7 @@ void MultiSamplomaticAudioProcessorEditor::showPitchModeMenu()
     const auto& reaper = processor.getReaperPitchShift();
     const int current = processor.getPitchMode();
     juce::PopupMenu menu;
+    menu.setLookAndFeel(lookAndFeel);
     juce::String name;
     menu.addItem(MultiSamplomaticAudioProcessor::classicPitchMode + idOffset, "Classic (pitch changes length)",
                  true, current == MultiSamplomaticAudioProcessor::classicPitchMode);
@@ -810,22 +817,25 @@ void MultiSamplomaticAudioProcessorEditor::showPitchModeMenu()
                 subMenu.addItem(quality + i + idOffset, subModes[i], true, current == quality + i);
         menu.addSubMenu(name, subMenu, true, nullptr, ticked);
     }
-    juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor> safe(this);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pitchModeButton), [safe](int result) {
-        if (safe == nullptr || result == 0 || result - idOffset == safe->processor.getPitchMode()) return;
-        safe->processor.recordUndoState(); safe->refreshUndoButtons();
-        safe->processor.setPitchMode(result - idOffset);
-        safe->refreshPitchModeButton();
-        safe->processor.notifyStateChanged();
+    juce::Component::SafePointer<juce::Component> safe(&target);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target), [safe, &processor, onChange = std::move(onChange)](int result) {
+        if (safe == nullptr || result == 0 || result - idOffset == processor.getPitchMode()) return;
+        processor.recordUndoState();
+        processor.setPitchMode(result - idOffset);
+        onChange();
+        processor.notifyStateChanged();
     });
 }
 
-void MultiSamplomaticAudioProcessorEditor::refreshPitchModeButton()
+void MultiSamplomaticAudioProcessorEditor::showPitchModeMenu()
+{
+    ::showPitchModeMenu(processor, pitchModeButton, [this] { refreshUndoButtons(); refreshPitchModeButton(); });
+}
+
+PitchModeText describePitchMode(const MultiSamplomaticAudioProcessor& processor)
 {
     const auto& reaper = processor.getReaperPitchShift();
-    const int mode = processor.getActivePitchMode();
-    shownPitchMode = processor.getPitchMode();
-    shownActivePitchMode = mode;
+    const int mode = processor.getActivePitchMode(), shownPitchMode = processor.getPitchMode();
     juce::String text = "Classic", details = "Notes are resampled: transposing also changes the length.";
     if (shownPitchMode != MultiSamplomaticAudioProcessor::classicPitchMode)
     {
@@ -847,8 +857,16 @@ void MultiSamplomaticAudioProcessorEditor::refreshPitchModeButton()
             details = "The saved mode is not available in this host, so notes play in Classic mode. The choice is kept.";
         }
     }
-    pitchModeButton.setButtonText(text);
-    pitchModeButton.setTooltip("Pitch mode for all samples\n" + details);
+    return { text, details };
+}
+
+void MultiSamplomaticAudioProcessorEditor::refreshPitchModeButton()
+{
+    shownPitchMode = processor.getPitchMode();
+    shownActivePitchMode = processor.getActivePitchMode();
+    const auto shown = describePitchMode(processor);
+    pitchModeButton.setButtonText(shown.name);
+    pitchModeButton.setTooltip("Pitch mode for all samples\n" + shown.details);
 }
 
 MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(MultiSamplomaticAudioProcessor& p)
@@ -908,7 +926,7 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
     title.setColour(juce::Label::textColourId, juce::Colour(0xfff1f4f8));
     layoutContent.addAndMakeVisible(title);
     title.addMouseListener(this, false);
-    title.setTooltip("Right-click to choose Compact or Classic layout");
+    title.setTooltip("Right-click to choose Compact or Classic layout, or the new window");
     layoutContent.addAndMakeVisible(undoButton);
     layoutContent.addAndMakeVisible(redoButton);
     undoButton.setTooltip("Undo the last sampler edit (Ctrl+Z; 20-step history)");

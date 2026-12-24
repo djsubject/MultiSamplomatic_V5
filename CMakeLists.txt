@@ -32,7 +32,20 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/PluginEditor.cpp
     Source/PluginEditor.h
     Source/ReaperPitchShift.cpp
-    Source/ReaperPitchShift.h)
+    Source/ReaperPitchShift.h
+    Source/ui/Controls.cpp
+    Source/ui/Controls.h
+    Source/ui/MainView.cpp
+    Source/ui/MainView.h
+    Source/ui/PluginWindow.cpp
+    Source/ui/PluginWindow.h
+    Source/ui/Theme.cpp
+    Source/ui/Theme.h)
+
+juce_add_binary_data(MultiSamplomaticFonts
+    HEADER_NAME UiFonts.h
+    NAMESPACE UiFonts
+    SOURCES Source/ui/fonts/Inter-Regular.ttf Source/ui/fonts/Inter-SemiBold.ttf)
 
 target_compile_definitions(MultiSamplomaticV4 PUBLIC
     JUCE_WEB_BROWSER=0
@@ -41,6 +54,7 @@ target_compile_definitions(MultiSamplomaticV4 PUBLIC
     JUCE_USE_MP3AUDIOFORMAT=1)
 
 target_link_libraries(MultiSamplomaticV4 PRIVATE
+    MultiSamplomaticFonts
     juce::juce_audio_utils
     juce::juce_audio_formats
     juce::juce_dsp

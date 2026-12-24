@@ -1169,11 +1169,7 @@ void MultiSamplomaticAudioProcessor::primePitchShifters(int blockFrames)
         const auto* sample = slot.sample.get();
         if (sample == nullptr || sample->audio.getNumSamples() == 0) { voice.active = false; continue; }
         const auto region = playbackRegion(voice, slot, *sample);
-        // A short sample may end before its shifter is ready. Let it end like a Classic note.
-        const double remaining = region.reverse ? voice.directPosition - region.first : region.last - voice.directPosition;
-        const bool ending = !region.looping
-            && remaining < voice.sourceStep * voice.pitchRatio * (blockFrames + 0.003 * currentSampleRate);
-        if (ending || (voice.shifter < 0 && !acquirePitchShifter(voice))) { continueResampled(voice); continue; }
+        if (voice.shifter < 0 && !acquirePitchShifter(voice)) { continueResampled(voice); continue; }
         auto& shifter = (*pitchShifters)[(size_t)voice.shifter];
         while (budget > 0 && voice.keepsLength && voice.shifterState == Voice::ShifterState::priming)
         {
@@ -1455,6 +1451,17 @@ void MultiSamplomaticAudioProcessor::renderChunk(juce::AudioBuffer<float>& buffe
         if (voice.keyReleased && voice.stage != 4 && slot.loop.load()) releaseVoice(voice);
 
         const auto region = playbackRegion(voice, slot, *sample);
+        if (voice.keepsLength && voice.shifterState != Voice::ShifterState::running && !region.looping
+            && !isNonRealtime() && std::abs(voice.pitchRatio - 1.0) >= 1.0e-6)
+        {
+            // A short sample may end before its shifter is ready. Let it end like a Classic note.
+            const double frames = numFrames + 0.003 * currentSampleRate;
+            const auto endsSoon = [&](double position, double speed)
+            { return (region.reverse ? position - region.first : region.last - position) < speed * frames; };
+            if (endsSoon(voice.position, voice.sourceStep)
+                || endsSoon(voice.directPosition, voice.sourceStep * voice.pitchRatio))
+                continueResampled(voice);
+        }
         const int total = sample->audio.getNumSamples();
         const double length = region.loopLast - region.loopFirst;
         const float* sourceL = sample->audio.getReadPointer(0);

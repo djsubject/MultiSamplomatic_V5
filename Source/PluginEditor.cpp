@@ -1697,7 +1697,7 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
             if (processor.mappingFollow.load() && !mapping.dragging()) mapping.follow();
         }
         mapping.scrollEdit();
-        mapping.syncNavigation(); mapping.repaint();
+        mapping.syncNavigation(); mapping.repaintIfChanged();
     }
     if ((fileDragActive || laneDragActive) && mappingDropNote >= 0)
     {
@@ -1745,7 +1745,8 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
             if (triggeredSlot >= 0 && triggeredSlot < MultiSamplomaticAudioProcessor::numSlots
                 && !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown() && !mapping.dragging())
             {
-                selectSlot(triggeredSlot);
+                // Selecting repaints the whole editor and writes a file: do it only for a new slot.
+                if (triggeredSlot != selectedSlot || selectedCount != 1) selectSlot(triggeredSlot);
                 const int top = triggeredSlot * 37, y = rowsViewport.getViewPositionY();
                 const int height = rowsViewport.getViewArea().getHeight();
                 if (top < y || top + 37 > y + height)
@@ -1808,7 +1809,6 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
             highlight.setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
             highlight.setBorderSize(juce::BorderSize<int>(0));
         }
-        highlight.repaint();
     }
 
     // The REAPER bridge only needs a modest polling rate; keep it independent
@@ -2606,6 +2606,26 @@ juce::Rectangle<float> MultiSamplomaticAudioProcessorEditor::MappingView::zone(i
     const float dx = p.getWidth() / owner.processor.mappingSpan.load(), dy = p.getHeight() / 127.0f;
     return { p.getX() + (s.lowKey.load() - owner.processor.mappingStart.load()) * dx, p.getY() + (127 - s.highVelocity.load()) * dy,
              (s.highKey.load() - s.lowKey.load() + 1) * dx, (s.highVelocity.load() - s.lowVelocity.load() + 1) * dy };
+}
+void MultiSamplomaticAudioProcessorEditor::MappingView::repaintIfChanged()
+{
+    // Covers everything that can change without this view knowing about it.
+    juce::uint64 state = 1469598103934665603ull;
+    auto add = [&state](auto value) { state = (state ^ (juce::uint64)value) * 1099511628211ull; };
+    auto& p = owner.processor;
+    add(p.mappingStart.load() * 1000.0f); add(p.mappingSpan.load() * 1000.0f); add(p.heldKeyboardNote.load() + 1);
+    for (const auto& key : p.heldMidiKeys) add(key.load());
+    for (int i = 0; i < MultiSamplomaticAudioProcessor::numSlots; ++i)
+    {
+        const auto& s = p.getSlot(i);
+        add(reinterpret_cast<std::uintptr_t>(std::atomic_load(&s.sample).get()));
+        add(s.lowKey.load()); add(s.highKey.load()); add(s.midiNote.load());
+        add(s.lowVelocity.load()); add(s.highVelocity.load()); add(owner.selectedSlots[(size_t)i] ? 1 : 0);
+    }
+    const bool busy = dragging() || owner.fileDragActive || owner.laneDragActive || owner.mappingDropNote >= 0;
+    if (busy || wasBusy || state != paintedState) repaint();
+    paintedState = state;
+    wasBusy = busy;
 }
 void MultiSamplomaticAudioProcessorEditor::MappingView::paint(juce::Graphics& g)
 {

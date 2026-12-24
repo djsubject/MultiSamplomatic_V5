@@ -181,6 +181,7 @@ private:
         void fit();
         void follow();
         void syncNavigation();
+        void repaintIfChanged();
         int dropNote(juce::Point<float>) const;
         int dropSpan(juce::Point<float>) const;
         void scrollDrop(juce::Point<float>);
@@ -196,6 +197,8 @@ private:
         MultiSamplomaticAudioProcessorEditor& owner;
         juce::Rectangle<float> plot() const;
         juce::Rectangle<float> zone(int) const;
+        juce::uint64 paintedState = 0;
+        bool wasBusy = false;
         bool keyboardHeld = false;
         int keyboardNote = -1;
         bool playKeyboardAt(juce::Point<float>);

@@ -217,9 +217,8 @@ private:
         bool keepsLength = false;
         double sourceStep = 1.0;
         double pitchRatio = 1.0;
-        // idle: untransposed so far; priming: plays resampled while its shifter catches up;
-        // unavailable: stays resampled, because no shifter is free or it does not answer.
-        enum class ShifterState { idle, priming, running, unavailable };
+        // idle: untransposed so far; priming: plays resampled while its shifter catches up.
+        enum class ShifterState { idle, priming, running };
         ShifterState shifterState = ShifterState::idle;
         int shifter = -1;       // index in pitchShifters
         int shifterLag = 0;     // frames played since priming began
@@ -230,7 +229,7 @@ private:
 
     // How far the start of a pitch shifter may be moved to align it with the resampled signal.
     static constexpr int maxAlignment = 480, alignmentWindow = 480;
-    static constexpr int maxPrimingFrames = 1 << 17;
+    static constexpr int maxPrimingFrames = 1 << 17, maxLiveFeed = 1 << 13;
     // REAPER's engines need up to 8 MB each, so only this many are kept ready for live playback.
     static constexpr size_t maxLiveShifters = 16;
 
@@ -314,6 +313,7 @@ private:
     int shifterFramesFed = 0; // in the current block
     int feedPitchShifter(Voice& voice, const SampleData& sample, const PlaybackRegion& region, int maxFrames);
     bool acquirePitchShifter(Voice& voice);
+    void continueResampled(Voice& voice);
     void primePitchShifters(int blockFrames);
     void joinPitchShifter(Voice& voice, const SampleData& sample, const PlaybackRegion& region);
     void readPitchShiftedFrame(Voice& voice, const SampleData& sample, const PlaybackRegion& region, float& left, float& right);

@@ -224,6 +224,7 @@ private:
         int shifterLag = 0;     // frames played since priming began
         double directPosition = 0.0; // position of the resampled signal
         bool playedDirect = false;
+        bool interpolated = false; // resampled in place of a pitch shifter
         float shiftMix = 0.0f;  // 0 resampled, 1 pitch shifter
     };
 

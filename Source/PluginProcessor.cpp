@@ -1139,11 +1139,13 @@ bool MultiSamplomaticAudioProcessor::acquirePitchShifter(Voice& voice)
     return false;
 }
 
-// Continues a length-preserving voice as a Classic one and frees its pitch shifter.
+// Continues a length-preserving voice resampled, as in Classic but with interpolation,
+// and frees its pitch shifter.
 void MultiSamplomaticAudioProcessor::continueResampled(Voice& voice)
 {
     voice.position = voice.directPosition;
     voice.keepsLength = false;
+    voice.interpolated = true;
     voice.shifter = -1;
     applyVoiceBend(voice, voice.pitchRatio * voice.sourceStep / voice.baseIncrement);
 }
@@ -1532,6 +1534,11 @@ void MultiSamplomaticAudioProcessor::renderChunk(juce::AudioBuffer<float>& buffe
             float l, r;
             if (voice.keepsLength)
                 readPitchShiftedFrame(voice, *sample, region, l, r);
+            else if (voice.interpolated)
+            {
+                double position = voice.position;
+                readSourceFrame(*sample, region, position, 0.0, l, r);
+            }
             else if (region.crossfading && phase >= 0.0)
             {
                 const auto read = [&](const float* source, double p) {

@@ -23,9 +23,10 @@ namespace
     double limited(double v, const ValueRange& r) { return juce::jlimit(r.low, r.high, r.whole ? std::round(v) : v); }
 
     // Round values that are easy to miss by hand.
-    double snapped(Value v, double x)
+    double snapped(Value v, double x, bool fine)
     {
-        if (v == Value::pitch) return std::round(x);
+        if (v == Value::pitch) return fine ? std::round(x * 100.0) / 100.0 : std::round(x); // cents or semitones
+        if (fine) return x;
         if (v == Value::level && std::abs(x - 1.0) < 0.012) return 1.0;
         if (v == Value::pan && std::abs(x) < 0.02) return 0.0;
         return x;
@@ -276,7 +277,7 @@ bool Sounds::drag(double travel, bool fine)
                        : juce::jlimit(-highest, 1.0 - lowest, travelled + travel);
 
     double to = from + travelled;
-    if (!fine && std::abs(travelled) > 1.0e-9 && to > 0.0 && to < 1.0) to = range.toTravel(snapped(dragged, range.fromTravel(to)));
+    if (std::abs(travelled) > 1.0e-9 && to > 0.0 && to < 1.0) to = range.toTravel(snapped(dragged, range.fromTravel(to), fine));
 
     std::vector<std::pair<int, double>> values;
     for (const auto& s : starts)
@@ -353,6 +354,7 @@ bool Sounds::dragZones(int keys, int velocities)
         if (zoneEdges & high)   { left = juce::jmax(left, z.low - z.high);  right = juce::jmin(right, 127 - z.high); }
         if (zoneEdges & top)    { down = juce::jmax(down, z.bottom - z.top); up = juce::jmin(up, 127 - z.top); }
         if (zoneEdges & bottom) { down = juce::jmax(down, 1 - z.bottom);     up = juce::jmin(up, z.top - z.bottom); }
+        if (zoneEdges & rootKey) { left = juce::jmax(left, -z.root);         right = juce::jmin(right, 127 - z.root); }
     }
     const int x = juce::jlimit(left, right, keys), y = juce::jlimit(down, up, velocities);
     if (copying)
@@ -374,6 +376,7 @@ bool Sounds::dragZones(int keys, int velocities)
     for (auto& z : zones)
     {
         if (zoneEdges == none) { z.low += x; z.high += x; z.root += x; z.bottom += y; z.top += y; continue; }
+        if (zoneEdges & rootKey) { z.root += x; z.low = juce::jmin(z.low, z.root); z.high = juce::jmax(z.high, z.root); continue; }
         if (zoneEdges & low) z.low += x;
         if (zoneEdges & high) z.high += x;
         if (zoneEdges & top) z.top += y;
@@ -381,6 +384,40 @@ bool Sounds::dragZones(int keys, int velocities)
         z.root = juce::jlimit(z.low, z.high, z.root);
     }
     return write(zones, dragRecorded);
+}
+
+PlayMode Sounds::playMode(int slot) const
+{
+    const auto& s = processor.getSlot(slot);
+    if (s.oneShot.load()) return PlayMode::oneShot;
+    return !s.loop.load() ? PlayMode::held : s.sustainLoop.load() ? PlayMode::loopThenTail : PlayMode::loop;
+}
+
+bool Sounds::setPlayMode(PlayMode mode, const SlotSet& targets)
+{
+    bool recorded = false;
+    for (int i = 0; i < Processor::numSlots; ++i)
+    {
+        if (!targets[(size_t)i] || !exists(i) || playMode(i) == mode) continue;
+        if (!std::exchange(recorded, true)) processor.recordUndoState();
+        auto& s = processor.getSlot(i);
+        s.oneShot.store(mode == PlayMode::oneShot);
+        s.sustainLoop.store(mode == PlayMode::loopThenTail);
+        s.loop.store(mode == PlayMode::loop || mode == PlayMode::loopThenTail);
+    }
+    if (recorded) processor.notifyStateChanged();
+    return recorded;
+}
+
+int Sounds::robinOrder(int group) const { return group >= 1 && group <= 16 ? processor.rrMode[(size_t)group].load() : 0; }
+
+bool Sounds::setRobinOrder(int group, int order)
+{
+    if (group < 1 || group > 16 || order < 0 || order > 3 || robinOrder(group) == order) return false;
+    processor.recordUndoState();
+    processor.rrMode[(size_t)group].store(order);
+    processor.notifyStateChanged();
+    return true;
 }
 
 bool Sounds::canDuplicate(const SlotSet& targets) const

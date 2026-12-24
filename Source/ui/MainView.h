@@ -1,6 +1,7 @@
 #pragma once
 #include "KeyMap.h"
 #include "SoundList.h"
+#include "SoundPanel.h"
 
 namespace ui
 {
@@ -34,6 +35,7 @@ private:
     void showPage(Page);
     void undoOrRedo(bool redo);
     void refresh();
+    void showValueInList();
     void shareActiveSlot();
     juce::String hintUnderMouse() const;
 
@@ -51,6 +53,7 @@ private:
     Sounds sounds { processor };
     SoundList soundList { processor, sounds };
     KeyMap keyMap { processor, sounds };
+    SoundPanel panel { processor, sounds };
     Placeholder placeholder;
     FlatButton pitchButton { "Pitch mode" }, followButton { "Follow keys" }, sizeButton { "Size" };
     ValueSlider masterBar { "Master level", ValueSlider::Style::bar, 0.0, 100.0, 0.1, 100.0 };

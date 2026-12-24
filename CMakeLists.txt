@@ -47,10 +47,16 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ui/SoundList.h
     Source/ui/SoundMenu.cpp
     Source/ui/SoundMenu.h
+    Source/ui/SoundPanel.cpp
+    Source/ui/SoundPanel.h
+    Source/ui/SoundValue.cpp
+    Source/ui/SoundValue.h
     Source/ui/Sounds.cpp
     Source/ui/Sounds.h
     Source/ui/Theme.cpp
-    Source/ui/Theme.h)
+    Source/ui/Theme.h
+    Source/ui/Values.cpp
+    Source/ui/Values.h)
 
 juce_add_binary_data(MultiSamplomaticFonts
     HEADER_NAME UiFonts.h

@@ -30,6 +30,9 @@ struct ValueRange
 };
 const ValueRange& rangeOf(Value);
 
+// What a held or released key does to a sound.
+enum class PlayMode { held, oneShot, loop, loopThenTail };
+
 enum class Arrange { oneKeyEach, spread, layersByName, layersByLoudness, layersByPeak, reverseLayers, fullVelocity, wholeKeyboard };
 
 // Which sounds are selected, and every change made to them. Knows nothing about the window, so that
@@ -74,7 +77,7 @@ public:
     void beginDrag(Value, const SlotSet& targets, int reference);
     bool drag(double travel, bool fine = false); // travel since the last call, 1 = the whole range
 
-    enum Edge { none = 0, low = 1, high = 2, top = 4, bottom = 8 };
+    enum Edge { none = 0, low = 1, high = 2, top = 4, bottom = 8, rootKey = 16 }; // the root takes the edges along, never the reverse
     void beginZoneDrag(int edges, const SlotSet& targets, bool copy = false); // none moves whole zones
     bool dragZones(int keys, int velocities); // since the start of the drag; copies appear with the first real movement
     void endDrag();
@@ -84,6 +87,11 @@ public:
     bool setAll(Value, double value, const SlotSet& targets);
     bool reset(Value v, const SlotSet& targets) { return setAll(v, rangeOf(v).initial, targets); }
     bool arrange(Arrange, const SlotSet& targets);
+
+    PlayMode playMode(int slot) const;
+    bool setPlayMode(PlayMode, const SlotSet& targets);
+    int robinOrder(int group) const; // 0..3: sequential, random, random without repeats, shuffle
+    bool setRobinOrder(int group, int order);
 
     bool canDuplicate(const SlotSet& targets) const; // there are 128 slots
     bool duplicate(const SlotSet& targets);          // selects the copies

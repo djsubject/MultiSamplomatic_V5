@@ -19,6 +19,7 @@ Final package smoke test pending. Use project copies and retain Alpha 8 as fallb
 - [ ] In the new window, compare the key map with the classic mapping panel; play the keyboard by dragging, then scroll with the right button, the middle button and the overview, and verify that scrolling plays nothing.
 - [ ] In the new window, select sounds in the list and on the map, and verify that both agree; mute and solo several at once, search by name, and play with Follow keys on and off.
 - [ ] In the new window, move and resize one and several zones, copy with Alt-drag, cancel with Esc, select with a frame, and arrange, duplicate and delete from the right-click menu; verify that one undo reverses each change and that notes of other sounds go on playing during a delete.
+- [ ] In the new window, change every value of the sound panel for one and for several sounds by dragging, with Shift, with the wheel while held, and by typing; verify the bars in the list, one undo per change, and the same values in the classic window. Record Level and Pan automation from the panel in REAPER and play it back.
 
 - [ ] Verify independent loops, WAV loop import and zero snap.
 - [ ] Verify choke, all RR modes, mute/solo and audition.

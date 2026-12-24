@@ -12,7 +12,7 @@
 - MIDI events placed outside the audio block by a host are no longer lost, which could leave notes hanging. Switching a slot from One Shot to a loop no longer leaves released notes sounding.
 - Replacing the sample of a sounding slot stops its notes.
 - Sustain pedal (CC64): released notes are held until the pedal is up. If CC64 is assigned to a filter, it keeps controlling the filter instead.
-- Preview of a new plug-in window with a large key map for moving, resizing, copying, arranging and deleting zones, a playable keyboard, a searchable list of sounds, and separately adjustable window size and text scale. It is optional and not finished: right-click the title and choose New window (preview). The classic window remains the default, and projects do not store which one is used.
+- Preview of a new plug-in window with a large key map for moving, resizing, copying, arranging and deleting zones, a playable keyboard, a searchable list of sounds, a panel with the main settings of one or several sounds, and separately adjustable window size and text scale. It is optional and not finished: right-click the title and choose New window (preview). The classic window remains the default, and projects do not store which one is used.
 
 ## V5.1.0
 

@@ -53,6 +53,27 @@ void SoundList::startSearch()
     search.selectAll();
 }
 
+void SoundList::showValue(std::optional<Value> value, bool selectedOnly)
+{
+    if (value == valueShown && selectedOnly == onlySelected) return;
+    const bool started = value && !valueShown;
+    valueShown = value;
+    if (std::exchange(onlySelected, selectedOnly) != selectedOnly) resized();
+    rows.repaint();
+    update();
+    if (!started || selectedOnly) return;
+    // At least one of the changing rows should be in view.
+    const auto view = viewport.getViewArea();
+    int first = -1;
+    for (int row = 0; row < (int)shown.size(); ++row)
+    {
+        if (!sounds.isSelected(shown[(size_t)row])) continue;
+        if (view.contains(rows.rowArea(row))) return;
+        if (first < 0) first = shown[(size_t)row];
+    }
+    if (first >= 0) reveal(first);
+}
+
 void SoundList::searchChanged()
 {
     clearSearch.setVisible(!search.isEmpty());
@@ -68,7 +89,7 @@ void SoundList::visibilityChanged()
 // Notes, undo, the map and the classic window change things without telling this view.
 void SoundList::update()
 {
-    const auto wanted = forSearch(search.getText());
+    const auto wanted = onlySelected ? juce::String() : forSearch(search.getText());
     std::array<Look, (size_t)Processor::numSlots> now;
     std::vector<int> nowShown;
     SlotSet leftOut;
@@ -87,10 +108,12 @@ void SoundList::update()
             name.searched = forSearch(name.text);
         }
         now[(size_t)i] = { sample.get(), s.lowKey.load(), s.highKey.load(), sounds.isSelected(i), sample->audio.getNumSamples() == 0,
-                           s.muted.load(), s.soloed.load(), s.muted.load(), processor.activeSlotVoices[(size_t)i].load() };
+                           s.muted.load(), s.soloed.load(), s.muted.load(), processor.activeSlotVoices[(size_t)i].load(),
+                           valueShown && sounds.isSelected(i) ? sounds.get(i, *valueShown) : 0.0 };
         soloed = soloed || s.soloed.load();
         ++count;
-        if (name.searched.contains(wanted)) nowShown.push_back(i); else leftOut.set((size_t)i);
+        if (onlySelected) { if (sounds.isSelected(i)) nowShown.push_back(i); }
+        else if (name.searched.contains(wanted)) nowShown.push_back(i); else leftOut.set((size_t)i);
     }
     if (soloed) for (auto& l : now) l.quiet = l.quiet || !l.soloed;
     sounds.leaveOut(leftOut);
@@ -135,6 +158,9 @@ void SoundList::reveal(int slot)
 void SoundList::resized()
 {
     auto area = getLocalBounds().withTrimmedLeft(8).withTrimmedBottom(4);
+    search.setVisible(!onlySelected);
+    clearSearch.setVisible(!onlySelected && !search.isEmpty());
+    if (onlySelected) { viewport.setBounds(area.withTrimmedTop(4)); rows.setSize(area.getWidth() - scrollBarWidth, rows.getHeight()); return; }
     auto top = area.removeFromTop(searchHeight).withSizeKeepingCentre(area.getWidth(), 28);
     clearSearch.setBounds(top.removeFromRight(32).reduced(2, 0));
     top.removeFromLeft(20);
@@ -146,6 +172,7 @@ void SoundList::resized()
 void SoundList::paint(juce::Graphics& g)
 {
     g.fillAll(colours::base);
+    if (onlySelected) { g.setColour(juce::Colours::black); g.fillRect(getLocalBounds().removeFromRight(1)); return; }
     juce::Path glass;
     glass.addEllipse(3.0f, 3.0f, 8.0f, 8.0f);
     glass.startNewSubPath(10.0f, 10.0f); glass.lineTo(13.0f, 13.0f);
@@ -157,6 +184,25 @@ void SoundList::paint(juce::Graphics& g)
         g.setFont(font(nameSize));
         g.drawText("No sound has this name", getLocalBounds().withTrimmedTop(searchHeight).removeFromTop(48), juce::Justification::centred, true);
     }
+}
+
+void SoundList::paintValue(juce::Graphics& g, juce::Rectangle<int> row, const Look& l) const
+{
+    const auto v = *valueShown;
+    const auto text = textOf(v, l.value);
+    // Choices such as an output are not more or less, so they get no bar.
+    if (v != Value::output && v != Value::choke && v != Value::robin)
+    {
+        const bool twoSided = v == Value::pan || v == Value::pitch || v == Value::velocity;
+        const float at = (float)rangeOf(v).toTravel(l.value), from = twoSided ? juce::jmin(at, 0.5f) : 0.0f, to = twoSided ? juce::jmax(at, 0.5f) : at;
+        const auto area = row.toFloat().reduced(0.0f, 2.0f);
+        g.setColour(colours::accent.withAlpha(0.3f));
+        g.fillRoundedRectangle(area.withX(area.getX() + from * area.getWidth()).withWidth(juce::jmax(2.0f, (to - from) * area.getWidth())), 3.0f);
+        if (twoSided) { g.setColour(juce::Colours::white.withAlpha(0.25f)); g.fillRect(area.withX(area.getCentreX()).withWidth(1.0f)); }
+    }
+    g.setColour(colours::text);
+    g.setFont(font(keySize));
+    g.drawText(text, row.withTrimmedRight(6), juce::Justification::centredRight, false);
 }
 
 //==============================================================================
@@ -202,19 +248,18 @@ void SoundList::Rows::mouseDown(const juce::MouseEvent& e)
     hover(e.getPosition());
     if (hovered < 0) return;
     const int slot = list.shown[(size_t)hovered];
-    auto& sounds = list.sounds;
     if (e.mods.isPopupMenu())
     {
-        if (!sounds.isSelected(slot)) sounds.click(slot, false, false, sounds.found());
+        if (!list.sounds.isSelected(slot)) list.sounds.click(slot, false, false, list.sounds.found());
         list.update();
-        showSoundMenu(*this, sounds);
+        showSoundMenu(*this, list.sounds);
         return;
     }
     if (!e.mods.isLeftButtonDown()) return;
     const bool shift = e.mods.isShiftDown();
-    if (hoveredPart == Part::mute) { if (shift) sounds.clearMutes(); else sounds.toggleMute(slot); }
-    else if (hoveredPart == Part::solo) { if (shift) sounds.clearSolos(); else sounds.toggleSolo(slot); }
-    else sounds.click(slot, e.mods.isCtrlDown(), shift, sounds.found());
+    if (hoveredPart == Part::mute) { if (shift) list.sounds.clearMutes(); else list.sounds.toggleMute(slot); }
+    else if (hoveredPart == Part::solo) { if (shift) list.sounds.clearSolos(); else list.sounds.toggleSolo(slot); }
+    else list.sounds.click(slot, e.mods.isCtrlDown(), shift, list.sounds.found());
     list.update();
 }
 
@@ -236,8 +281,11 @@ void SoundList::Rows::paint(juce::Graphics& g)
         g.setColour(l.sounding ? colours::accent : colours::strong);
         g.fillEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre({ 11.0f, (float)area.getCentreY() }));
 
+        const bool showsValue = list.valueShown && l.selected;
+        if (showsValue) list.paintValue(g, area, l);
         area = area.withTrimmedLeft(24).withTrimmedRight(6);
-        if (over || l.muted || l.soloed)
+        if (showsValue) area.removeFromRight((int)std::ceil(textWidth(textOf(*list.valueShown, l.value), keySize)) + 2);
+        else if (over || l.muted || l.soloed)
         {
             for (const auto part : { Part::mute, Part::solo })
             {
@@ -259,7 +307,7 @@ void SoundList::Rows::paint(juce::Graphics& g)
             g.drawText(keys, area.removeFromRight((int)std::ceil(textWidth(keys, keySize)) + 2), juce::Justification::centredRight, false);
         }
         area.removeFromRight(6);
-        g.setColour((l.missing ? colours::red : l.selected ? colours::text : colours::textSoft).withMultipliedAlpha(l.quiet ? 0.45f : 1.0f));
+        g.setColour((l.missing ? colours::red : l.selected ? colours::text : colours::textSoft).withMultipliedAlpha(l.quiet || (list.valueShown && !l.selected) ? 0.45f : 1.0f));
         g.setFont(font(nameSize));
         g.drawText(shortened(list.names[slot].text, (float)area.getWidth(), nameSize), area, juce::Justification::centredLeft, false);
     }

@@ -1,6 +1,6 @@
 #pragma once
 #include "Controls.h"
-#include "Sounds.h"
+#include "Values.h"
 
 namespace ui
 {
@@ -11,6 +11,9 @@ public:
     SoundList(Processor&, Sounds&);
     void update(); // call regularly: repaints only what changed since the last call
     void startSearch();
+    // While a value is being changed, the rows of the selected sounds show it as bars.
+    // In a small window the list then appears for a moment, with nothing but these rows.
+    void showValue(std::optional<Value>, bool onlySelected);
     void paint(juce::Graphics&) override;
     void resized() override;
     void visibilityChanged() override; // the search only counts while it can be seen
@@ -21,6 +24,7 @@ private:
         const void* sample = nullptr;
         int low = 0, high = 0;
         bool selected = false, missing = false, muted = false, soloed = false, quiet = false, sounding = false;
+        double value = 0.0; // the one being shown
         bool operator==(const Look&) const = default;
     };
     struct Name { std::weak_ptr<const Processor::SampleData> sample; juce::String text, searched; };
@@ -48,6 +52,7 @@ private:
     };
 
     void searchChanged();
+    void paintValue(juce::Graphics&, juce::Rectangle<int> row, const Look&) const;
     void reveal(int slot);
 
     Processor& processor;
@@ -57,6 +62,8 @@ private:
     std::vector<int> shown; // the slot of every row
     int focus = -1, total = -1;
     bool scrollToFocus = false;
+    std::optional<Value> valueShown;
+    bool onlySelected = false;
     juce::uint32 lastScroll = 0;
 
     juce::TextEditor search;

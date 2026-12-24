@@ -1,0 +1,212 @@
+#include "SoundValue.h"
+#include "Names.h"
+#include <cmath>
+
+namespace ui
+{
+namespace
+{
+    constexpr float textSize = 13.0f, labelSize = 12.5f;
+    constexpr float knobSize = 44.0f, halfTurn = 0.75f * juce::MathConstants<float>::pi; // from the middle to either end
+
+    bool startsInTheMiddle(Value v) { return v == Value::pan || v == Value::pitch || v == Value::velocity; }
+}
+
+SoundValue::SoundValue(Sounds& s, Value v, Style st, const juce::String& l) : value(v), sounds(s), style(st), label(l)
+{
+    setName(nameOf(v));
+    setTitle(nameOf(v));
+    setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    setMouseClickGrabsKeyboardFocus(false);
+}
+
+void SoundValue::setLabel(const juce::String& text)
+{
+    if (label == text) return;
+    label = text;
+    repaint();
+}
+
+void SoundValue::update()
+{
+    if (sounds.focused() < 0) return;
+    Look now;
+    now.value = now.lowest = now.highest = sounds.get(sounds.focused(), value);
+    for (int i = 0; i < Processor::numSlots; ++i)
+        if (sounds.isSelected(i))
+        {
+            const double x = sounds.get(i, value);
+            now.lowest = juce::jmin(now.lowest, x);
+            now.highest = juce::jmax(now.highest, x);
+        }
+    now.mixed = now.highest - now.lowest > 1.0e-6;
+    now.initial = !now.mixed && std::abs(now.value - rangeOf(value).initial) < 1.0e-6;
+    // Of several zones the outer limits say more than the word.
+    const bool lower = value == Value::lowKey || value == Value::lowVelocity, upper = value == Value::highKey || value == Value::highVelocity;
+    now.text = lower ? textOf(value, now.lowest) : upper ? textOf(value, now.highest) : now.mixed ? juce::String("Mixed") : textOf(value, now.value);
+    if (now == look) return;
+    look = now;
+    repaint();
+}
+
+int SoundValue::idealWidth() const
+{
+    return (int)std::ceil((label.isEmpty() ? 0.0f : textWidth(label, labelSize) + 2.0f) + textWidth(look.text, textSize)) + 9;
+}
+
+//==============================================================================
+int SoundValue::edge() const
+{
+    switch (value)
+    {
+        case Value::lowKey:       return Sounds::low;
+        case Value::highKey:      return Sounds::high;
+        case Value::lowVelocity:  return Sounds::bottom;
+        case Value::highVelocity: return Sounds::top;
+        case Value::root:         return Sounds::rootKey;
+        default:                  return Sounds::none;
+    }
+}
+
+void SoundValue::begin()
+{
+    if (std::exchange(begun, true)) return;
+    steps = 0.0;
+    valueAtStart = sounds.get(sounds.focused(), value);
+    if (edge() != Sounds::none) sounds.beginZoneDrag(edge(), sounds.selected());
+    else sounds.beginDrag(value, sounds.selected(), sounds.focused());
+}
+
+void SoundValue::move(double travel, bool fine)
+{
+    begin();
+    if (edge() == Sounds::none) sounds.drag(travel, fine);
+    else
+    {
+        const auto& range = rangeOf(value);
+        steps += travel * (range.high - range.low);
+        const int wanted = juce::roundToInt(steps);
+        const bool keys = value != Value::lowVelocity && value != Value::highVelocity;
+        sounds.dragZones(keys ? wanted : 0, keys ? 0 : wanted);
+        // At a limit further movement does not count, so that the way back starts at once.
+        const double done = sounds.get(sounds.focused(), value) - valueAtStart;
+        if (std::abs(wanted) > std::abs(done)) steps = done;
+    }
+    changed();
+}
+
+void SoundValue::mouseDown(const juce::MouseEvent& e)
+{
+    if (!e.mods.isLeftButtonDown() || typing.isOpen() || sounds.focused() < 0) return;
+    if (onMenu) { onMenu(); return; }
+    if (e.mods.isCtrlDown())
+    {
+        // Keys have no value to go back to.
+        if (value != Value::lowKey && value != Value::highKey && value != Value::root) { sounds.reset(value, sounds.selected()); changed(); }
+        return;
+    }
+    held = true; begun = false;
+    pressedAt = last = e.position;
+    repaint();
+}
+
+void SoundValue::mouseDrag(const juce::MouseEvent& e)
+{
+    if (!held || (!begun && e.position.getDistanceFrom(pressedAt) < 2.0f)) return;
+    const auto moved = e.position - last;
+    last = e.position;
+    const auto& range = rangeOf(value);
+    const double fullRange = range.whole ? juce::jlimit(200.0, 400.0, 4.0 * (range.high - range.low)) : 200.0; // pixels
+    const bool fine = e.mods.isShiftDown();
+    if (const float pixels = moved.x - moved.y; pixels != 0.0f) move(pixels / fullRange * (fine ? 0.1 : 1.0), fine);
+}
+
+void SoundValue::mouseUp(const juce::MouseEvent&)
+{
+    if (!std::exchange(held, false)) return;
+    if (begun) sounds.endDrag();
+    repaint();
+}
+
+void SoundValue::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (!held) { juce::Component::mouseWheelMove(e, wheel); return; }
+    if (wheel.deltaY == 0.0f) return;
+    const auto& range = rangeOf(value);
+    const bool fine = e.mods.isShiftDown();
+    double step = fine ? 0.002 : 0.02;
+    if (range.whole) step = 1.0 / (range.high - range.low);
+    else if (value == Value::pitch) step = (fine ? 0.01 : 1.0) / (range.high - range.low);
+    move(wheel.deltaY > 0.0f ? step : -step, fine);
+}
+
+void SoundValue::mouseDoubleClick(const juce::MouseEvent& e)
+{
+    if (!e.mods.isLeftButtonDown() || e.mods.isCtrlDown() || onMenu || typing.isOpen() || sounds.focused() < 0) return;
+    held = false;
+    auto area = getLocalBounds();
+    if (style == Style::knob) area = area.removeFromBottom(20);
+    else if (label.isNotEmpty()) area.removeFromLeft((int)textWidth(label, labelSize) + 2);
+    // Meant for the sounds that are selected now, whatever is selected when the text is finished.
+    typing.open(*this, area.withSizeKeepingCentre(juce::jmax(area.getWidth(), juce::jmin(getWidth(), 56)), area.getHeight()),
+                look.mixed ? textOf(value, look.value) : look.text, look.mixed, [this, targets = sounds.selected()](const juce::String& text)
+    {
+        if (const auto x = fromText(value, text)) { sounds.setAll(value, *x, targets); changed(); }
+    });
+}
+
+bool SoundValue::cancel()
+{
+    if (!std::exchange(held, false)) return false;
+    if (begun) sounds.cancelDrag();
+    changed();
+    repaint();
+    return true;
+}
+
+//==============================================================================
+void SoundValue::paint(juce::Graphics& g)
+{
+    if (style == Style::knob) { paintKnob(g); return; }
+    auto area = getLocalBounds().toFloat();
+    if (label.isNotEmpty())
+    {
+        g.setColour(colours::textDim); g.setFont(font(labelSize));
+        g.drawText(label, area.removeFromLeft(textWidth(label, labelSize) + 2.0f), juce::Justification::centredLeft, false);
+    }
+    if (isMouseOverOrDragging()) { g.setColour(colours::strong); g.fillRoundedRectangle(area.withSizeKeepingCentre(area.getWidth(), 22.0f), 4.0f); }
+    g.setColour(look.mixed && look.text == "Mixed" ? colours::textDim : look.initial ? colours::textSoft : colours::text);
+    g.setFont(font(textSize));
+    g.drawText(look.text, area, juce::Justification::centred, false);
+}
+
+void SoundValue::paintKnob(juce::Graphics& g)
+{
+    const auto area = getLocalBounds().toFloat();
+    if (isMouseOverOrDragging()) { g.setColour(juce::Colours::white.withAlpha(0.04f)); g.fillRoundedRectangle(area, 8.0f); }
+    const auto circle = juce::Rectangle<float>(knobSize, knobSize).withCentre({ area.getCentreX(), area.getY() + 2.0f + knobSize / 2 });
+    const auto centre = circle.getCentre();
+    const auto angle = [this](double v) { return halfTurn * (2.0f * (float)rangeOf(value).toTravel(v) - 1.0f); };
+    const auto arc = [&](float from, float to, juce::Colour colour)
+    {
+        juce::Path p;
+        p.addCentredArc(centre.x, centre.y, 18.0f, 18.0f, 0.0f, from, to, true);
+        g.setColour(colour);
+        g.strokePath(p, juce::PathStrokeType(3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    };
+    const float now = angle(look.value), zero = startsInTheMiddle(value) ? 0.0f : -halfTurn;
+    arc(-halfTurn, halfTurn, colours::strong);
+    if (look.mixed) arc(angle(look.lowest), angle(look.highest), colours::accent.withAlpha(0.35f)); // where the others are
+    if (std::abs(now - zero) > 0.01f) arc(juce::jmin(zero, now), juce::jmax(zero, now), colours::accent);
+    g.setColour(colours::raised);
+    g.fillEllipse(circle.withSizeKeepingCentre(26.0f, 26.0f));
+    g.setColour(colours::text);
+    g.drawLine({ centre.getPointOnCircumference(5.0f, now), centre.getPointOnCircumference(11.0f, now) }, 2.0f);
+
+    auto texts = area.withTrimmedTop(knobSize + 1.0f);
+    g.setColour(colours::textDim); g.setFont(font(12.0f));
+    g.drawText(label, texts.removeFromTop(16.0f), juce::Justification::centred, false);
+    g.setColour(look.mixed ? colours::textDim : colours::text); g.setFont(font(textSize));
+    g.drawText(look.text, texts.removeFromTop(18.0f), juce::Justification::centred, false);
+}
+}

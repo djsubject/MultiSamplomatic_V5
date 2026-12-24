@@ -18,17 +18,6 @@ namespace
         label.setMinimumHorizontalScale(1.0f);
         label.setInterceptsMouseClicks(false, false);
     }
-
-    juce::String panText(double v)
-    {
-        const int n = juce::roundToInt(v);
-        return n == 0 ? "Centre" : (n < 0 ? "L " : "R ") + juce::String(std::abs(n));
-    }
-    double panFromText(const juce::String& text) // "L 30", "30 L", "-30", "R30", "30"
-    {
-        const double n = std::abs(text.retainCharacters("0123456789.").getDoubleValue());
-        return text.containsAnyOf("lL-") ? -n : n;
-    }
 }
 
 MainView::Placeholder::Placeholder()
@@ -83,7 +72,7 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     masterPan.setTooltip("Master pan (CC 10). Double-click to type");
     pitchButton.showArrow();
     pitchButton.setTextColour(colours::text);
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &soundList, &keyMap, &placeholder,
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &keyMap, &panel, &soundList, &placeholder,
                                                                        &pitchButton, &followButton, &sizeButton, &masterBar, &masterValue, &masterPan })
         addAndMakeVisible(c);
 
@@ -116,8 +105,8 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
             refresh();
         };
     }
-    masterPan.textFromValueFunction = panText;
-    masterPan.valueFromTextFunction = panFromText;
+    masterPan.textFromValueFunction = [](double v) { return textOf(Value::pan, v / 100.0); };
+    masterPan.valueFromTextFunction = [](const juce::String& t) { return 100.0 * fromText(Value::pan, t).value_or(0.0); };
     masterPan.onEdit = [this](bool newGesture)
     {
         const float v = (float)masterPan.getValue() / 100.0f;
@@ -126,6 +115,9 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
         processor.editMasterFromUI(2, v);
         refresh();
     };
+
+    panel.onChange = [this] { refresh(); };
+    panel.onFold = [this] { resized(); };
 
     showPage(Page::map);
     shownPitchMode = processor.getPitchMode() - 1; // forces the first text
@@ -142,6 +134,7 @@ void MainView::showPage(Page p)
     placeholder.setPage(p);
     placeholder.setVisible(p != Page::map);
     keyMap.setVisible(p == Page::map);
+    panel.setVisible(p == Page::map);
     resized();
 }
 
@@ -160,7 +153,7 @@ bool MainView::keyPressed(const juce::KeyPress& key)
         undoOrRedo(mods.isShiftDown()); // consumed even with nothing to undo, so that the host does not undo instead
         return true;
     }
-    if (key == juce::KeyPress::escapeKey) return keyMap.cancelGesture();
+    if (key == juce::KeyPress::escapeKey) return keyMap.cancelGesture() || panel.cancelGesture();
     if (key == juce::KeyPress::deleteKey && page == Page::map) { sounds.remove(sounds.selected()); refresh(); return true; }
     if (page == Page::live) return false;
     const bool commandOnly = mods.isCtrlDown() && !mods.isAltDown() && !mods.isShiftDown();
@@ -191,6 +184,7 @@ void MainView::refresh()
     masterValue.show(100.0 * processor.masterVolume.load());
     masterPan.show(100.0 * processor.masterPan.load());
     sounds.prune();
+    if (page == Page::map) { panel.update(); showValueInList(); }
     if (soundList.isVisible()) soundList.update(); // first, because its search dims zones on the map
     if (page == Page::map) keyMap.update();
     if (processor.getPitchMode() != shownPitchMode || processor.getActivePitchMode() != shownActivePitchMode)
@@ -203,6 +197,17 @@ void MainView::refresh()
         pitchButton.setTooltip(mode.details.replaceCharacter('\n', ' '));
         resized();
     }
+}
+
+// In a window without a list it appears next to the map only while something is being changed.
+void MainView::showValueInList()
+{
+    const bool hasList = getWidth() >= narrowWindow;
+    const auto value = panel.valueInUse(hasList);
+    soundList.showValue(value, !hasList && value.has_value());
+    if (hasList) return;
+    if (value) soundList.setBounds(keyMap.getBounds().withWidth(juce::jmin(240, keyMap.getWidth() / 2)));
+    soundList.setVisible(value.has_value());
 }
 
 juce::String MainView::hintUnderMouse() const
@@ -218,7 +223,7 @@ void MainView::timerCallback()
 {
     if (!isShowing()) return;
     // Playing never takes the selection away from something that is being changed with the mouse.
-    sounds.follow(processor.midiFollowSelection.load() && page != Page::live
+    sounds.follow(processor.midiFollowSelection.load() && page != Page::live && !panel.isTyping()
                   && (keyMap.isPlaying() || !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()));
     refresh();
     shareActiveSlot();
@@ -242,6 +247,7 @@ void MainView::resized()
     placeholder.setBounds(area);
     soundList.setVisible(page == Page::map && getWidth() >= narrowWindow);
     if (soundList.isVisible()) soundList.setBounds(area.removeFromLeft(getWidth() < mediumWindow ? 190 : 232));
+    panel.setBounds(area.removeFromBottom(panel.idealHeight()));
     keyMap.setBounds(area);
 
     const auto place = [](juce::Rectangle<int>& row, juce::Component& c, int width, int height, bool fromRight = false)

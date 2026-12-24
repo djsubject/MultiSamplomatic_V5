@@ -7,7 +7,7 @@ class FlatButton final : public juce::Button
 {
 public:
     enum class Style { plain, solid, segment };
-    enum class Icon { none, undo, redo, minus, plus };
+    enum class Icon { none, undo, redo, minus, plus, close };
     explicit FlatButton(const juce::String& name, Style = Style::plain, Icon = Icon::none);
     void setTextColour(juce::Colour colour) { textColour = colour; repaint(); }
     void showArrow() { arrow = true; } // the button opens a menu

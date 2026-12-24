@@ -37,7 +37,7 @@ enum class Arrange { oneKeyEach, spread, layersByName, layersByLoudness, layersB
 class Sounds
 {
 public:
-    explicit Sounds(Processor& p) : processor(p) {}
+    explicit Sounds(Processor&);
 
     // A sound is a slot with a file, also when that file is missing. Empty slots are never selected.
     bool exists(int slot) const;
@@ -49,6 +49,22 @@ public:
     void click(int slot, bool toggle, bool range, const SlotSet& visible);
     void select(const SlotSet&);
     void prune(); // after undo, a deleted sound or another project
+    void step(int direction); // to the next or previous sound
+
+    // The search of the list narrows down what other views offer. The selection stays.
+    void leaveOut(const SlotSet& slots) { hidden = slots; }
+    bool isFound(int slot) const { return exists(slot) && !hidden[(size_t)slot]; }
+    SlotSet found() const { return all() & ~hidden; }
+
+    // Selects a sound that was played since the last call, if allowed. Several selected sounds stay
+    // selected, and so does one that was played itself, for example as one of several layers.
+    bool follow(bool allowed);
+
+    // Applies to the whole selection when the sound belongs to it.
+    void toggleMute(int slot) { toggle(slot, &Processor::Slot::muted); }
+    void toggleSolo(int slot) { toggle(slot, &Processor::Slot::soloed); }
+    void clearMutes() { clear(&Processor::Slot::muted); }
+    void clearSolos() { clear(&Processor::Slot::soloed); }
 
     double get(int slot, Value) const;
 
@@ -68,6 +84,11 @@ public:
     bool arrange(Arrange, const SlotSet& targets);
 
 private:
+    using Flag = std::atomic<bool> Processor::Slot::*;
+    void toggle(int slot, Flag);
+    void clear(Flag);
+    void write(const SlotSet&, Flag, bool value);
+
     struct Zone { int slot, low, high, root, bottom, top; };
     std::vector<Zone> zonesOf(const SlotSet&) const;
     bool write(const std::vector<Zone>&, bool& recorded);
@@ -75,7 +96,8 @@ private:
     bool apply(const std::vector<std::pair<int, double>>&, Value, bool& recorded);
 
     Processor& processor;
-    SlotSet selection;
+    SlotSet selection, hidden;
+    std::array<unsigned int, (size_t)Processor::numSlots> playedBefore {};
     int focus = -1;
 
     struct Start { int slot; double value; };

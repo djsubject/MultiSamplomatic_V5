@@ -25,6 +25,10 @@ namespace
         if (plus) { p.startNewSubPath(8, 4); p.lineTo(8, 12); }
         return p;
     }
+    juce::Path closePath()
+    {
+        juce::Path p; p.startNewSubPath(5, 5); p.lineTo(11, 11); p.startNewSubPath(11, 5); p.lineTo(5, 11); return p;
+    }
     void strokeIcon(juce::Graphics& g, juce::Path path, juce::Point<float> corner)
     {
         g.strokePath(path, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
@@ -67,7 +71,7 @@ void FlatButton::paintButton(juce::Graphics& g, bool over, bool down)
 
     if (icon != Icon::none)
     {
-        auto path = icon == Icon::minus || icon == Icon::plus ? plusPath(icon == Icon::plus) : undoPath();
+        auto path = icon == Icon::minus || icon == Icon::plus ? plusPath(icon == Icon::plus) : icon == Icon::close ? closePath() : undoPath();
         if (icon == Icon::redo) path.applyTransform(juce::AffineTransform::scale(-1.0f, 1.0f).translated(iconSize, 0.0f));
         strokeIcon(g, path, { (area.getWidth() - iconSize) / 2, (area.getHeight() - iconSize) / 2 });
     }

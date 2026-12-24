@@ -6,6 +6,8 @@ namespace ui
 namespace
 {
     constexpr int topHeight = 48, bottomHeight = 36;
+    constexpr int framesPerSecond = 20;
+    constexpr int narrowWindow = 900, mediumWindow = 1040; // below this the list is hidden, or narrower
 
     void styleLabel(juce::Label& label, const juce::String& text, juce::Font f, juce::Colour colour)
     {
@@ -81,7 +83,7 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     masterPan.setTooltip("Master pan (CC 10). Double-click to type");
     pitchButton.showArrow();
     pitchButton.setTextColour(colours::text);
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &keyMap, &placeholder,
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &soundList, &keyMap, &placeholder,
                                                                        &pitchButton, &followButton, &sizeButton, &masterBar, &masterValue, &masterPan })
         addAndMakeVisible(c);
 
@@ -128,7 +130,7 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     showPage(Page::map);
     shownPitchMode = processor.getPitchMode() - 1; // forces the first text
     refresh();
-    startTimerHz(20);
+    startTimerHz(framesPerSecond);
 }
 
 void MainView::showPage(Page p)
@@ -140,6 +142,7 @@ void MainView::showPage(Page p)
     placeholder.setPage(p);
     placeholder.setVisible(p != Page::map);
     keyMap.setVisible(p == Page::map);
+    resized();
 }
 
 void MainView::undoOrRedo(bool redo)
@@ -157,7 +160,23 @@ bool MainView::keyPressed(const juce::KeyPress& key)
         undoOrRedo(mods.isShiftDown()); // consumed even with nothing to undo, so that the host does not undo instead
         return true;
     }
+    if (page == Page::live) return false;
+    const bool commandOnly = mods.isCtrlDown() && !mods.isAltDown() && !mods.isShiftDown();
+    if (commandOnly && (key.getKeyCode() == 'A' || key.getKeyCode() == 'a')) { sounds.select(sounds.found()); refresh(); return true; }
+    if (commandOnly && (key.getKeyCode() == 'F' || key.getKeyCode() == 'f') && soundList.isVisible()) { soundList.startSearch(); return true; }
+    if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey) { sounds.step(key == juce::KeyPress::upKey ? -1 : 1); refresh(); return true; }
     return false;
+}
+
+// REAPER's import scripts read the slot from a file. With nothing selected they get an empty slot,
+// so that they do not replace a sound. Written only after the selection has settled.
+void MainView::shareActiveSlot()
+{
+    int slot = sounds.focused();
+    if (slot < 0) for (slot = 0; slot < Processor::numSlots && sounds.exists(slot);) ++slot;
+    if (slot >= Processor::numSlots) return;
+    if (std::exchange(activeSlot, slot) != slot) activeSlotAge = 0;
+    if (activeSlotAge <= framesPerSecond / 5 && ++activeSlotAge > framesPerSecond / 5) publishActiveSlot(slot);
 }
 
 // Everything here can also change from outside: automation, MIDI, undo or another project state.
@@ -170,6 +189,7 @@ void MainView::refresh()
     masterValue.show(100.0 * processor.masterVolume.load());
     masterPan.show(100.0 * processor.masterPan.load());
     sounds.prune();
+    if (soundList.isVisible()) soundList.update(); // first, because its search dims zones on the map
     if (page == Page::map) keyMap.update();
     if (processor.getPitchMode() != shownPitchMode || processor.getActivePitchMode() != shownActivePitchMode)
     {
@@ -195,7 +215,11 @@ juce::String MainView::hintUnderMouse() const
 void MainView::timerCallback()
 {
     if (!isShowing()) return;
+    // Playing never takes the selection away from something that is being changed with the mouse.
+    sounds.follow(processor.midiFollowSelection.load() && page != Page::live
+                  && (keyMap.isPlaying() || !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()));
     refresh();
+    shareActiveSlot();
     hint.setText(hintUnderMouse(), juce::dontSendNotification);
 }
 
@@ -214,6 +238,8 @@ void MainView::resized()
     auto top = area.removeFromTop(topHeight).reduced(12, 0);
     auto bottom = area.removeFromBottom(bottomHeight).withTrimmedTop(1);
     placeholder.setBounds(area);
+    soundList.setVisible(page == Page::map && getWidth() >= narrowWindow);
+    if (soundList.isVisible()) soundList.setBounds(area.removeFromLeft(getWidth() < mediumWindow ? 190 : 232));
     keyMap.setBounds(area);
 
     const auto place = [](juce::Rectangle<int>& row, juce::Component& c, int width, int height, bool fromRight = false)

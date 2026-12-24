@@ -39,8 +39,12 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ui/KeyMap.h
     Source/ui/MainView.cpp
     Source/ui/MainView.h
+    Source/ui/Names.cpp
+    Source/ui/Names.h
     Source/ui/PluginWindow.cpp
     Source/ui/PluginWindow.h
+    Source/ui/SoundList.cpp
+    Source/ui/SoundList.h
     Source/ui/Sounds.cpp
     Source/ui/Sounds.h
     Source/ui/Theme.cpp

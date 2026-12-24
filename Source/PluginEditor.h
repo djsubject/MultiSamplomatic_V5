@@ -5,6 +5,7 @@
 // Shared by the classic and the new window.
 juce::PropertiesFile::Options layoutOptions(); // the user's window settings, not part of a project
 juce::Point<int> availableEditorSizeFor(const juce::Component& editor);
+void publishActiveSlot(int slot); // where the REAPER bridge scripts import to
 struct PitchModeText { juce::String name, details; };
 PitchModeText describePitchMode(const MultiSamplomaticAudioProcessor&);
 void showPitchModeMenu(MultiSamplomaticAudioProcessor&, juce::Component& target, std::function<void()> onChange, juce::LookAndFeel* = nullptr);

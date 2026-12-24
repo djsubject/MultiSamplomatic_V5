@@ -35,6 +35,7 @@ Theme::Theme()
     setColour(juce::TextEditor::outlineColourId, colours::accent);
     setColour(juce::TextEditor::focusedOutlineColourId, colours::accent);
     setColour(juce::CaretComponent::caretColourId, colours::accent);
+    setColour(juce::ScrollBar::thumbColourId, colours::strong);
 }
 
 void Theme::drawPopupMenuBackgroundWithOptions(juce::Graphics& g, int width, int height, const juce::PopupMenu::Options&)

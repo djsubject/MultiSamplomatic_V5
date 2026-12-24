@@ -17,6 +17,7 @@ Final package smoke test pending. Use project copies and retain Alpha 8 as fallb
 - [ ] Test Compact/Classic and Windows REAPER bridge import.
 - [ ] Switch between the classic and the new window; verify that the project is unchanged and that size and scale are remembered.
 - [ ] In the new window, compare the key map with the classic mapping panel; play the keyboard by dragging, then scroll with the right button, the middle button and the overview, and verify that scrolling plays nothing.
+- [ ] In the new window, select sounds in the list and on the map, and verify that both agree; mute and solo several at once, search by name, and play with Follow keys on and off.
 
 - [ ] Verify independent loops, WAV loop import and zero snap.
 - [ ] Verify choke, all RR modes, mute/solo and audition.

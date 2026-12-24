@@ -860,6 +860,7 @@ void MultiSamplomaticAudioProcessor::triggerMappedNote(int note, int velocity, i
         if (eligible[(size_t)i])
         {
             startVoice(i, velocity / 127.0f, channel, note, keyboardVoice);
+            slotTriggerCount[(size_t)i].fetch_add(1, std::memory_order_relaxed);
             if (!keyboardVoice)
             {
                 lastMidiTriggeredSlot.store(i);

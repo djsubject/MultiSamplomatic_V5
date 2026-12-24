@@ -151,6 +151,7 @@ public:
     std::atomic<bool> midiFollowSelection { true }; // MIDI notes select their corresponding GUI lane
     std::atomic<int> lastMidiTriggeredSlot { -1 };
     std::atomic<unsigned int> midiTriggerSerial { 0 };
+    std::array<std::atomic<unsigned int>, numSlots> slotTriggerCount {}; // notes started by MIDI or the on-screen keyboard
     std::array<std::atomic<bool>, numSlots> activeSlotVoices {};
     // Number of visible lanes, including one spare empty lane (max 128).
     std::atomic<int> laneCount { 1 };

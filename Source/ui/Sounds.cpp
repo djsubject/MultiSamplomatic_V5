@@ -1,5 +1,6 @@
 #include "Sounds.h"
 #include <cmath>
+#include <utility>
 
 namespace ui
 {
@@ -66,6 +67,8 @@ double ValueRange::fromTravel(double t) const
 }
 
 //==============================================================================
+Sounds::Sounds(Processor& p) : processor(p) { follow(false); }
+
 bool Sounds::exists(int slot) const
 {
     return slot >= 0 && slot < Processor::numSlots && std::atomic_load(&processor.getSlot(slot).sample) != nullptr;
@@ -105,6 +108,54 @@ void Sounds::click(int slot, bool toggle, bool range, const SlotSet& visible)
     if (wanted[(size_t)slot]) focus = slot;
     select(wanted);
 }
+
+void Sounds::step(int direction)
+{
+    const auto visible = found();
+    int slot = focus < 0 && direction < 0 ? Processor::numSlots : focus;
+    do slot += direction; while (slot >= 0 && slot < Processor::numSlots && !visible[(size_t)slot]);
+    click(slot, false, false, visible);
+}
+
+bool Sounds::follow(bool allowed)
+{
+    SlotSet played;
+    for (size_t i = 0; i < played.size(); ++i)
+    {
+        const auto count = processor.slotTriggerCount[i].load(std::memory_order_relaxed);
+        played[i] = count != std::exchange(playedBefore[i], count);
+    }
+    played &= all();
+    if (!allowed || played.none() || selection.count() > 1 || (isSelected(focus) && played[(size_t)focus])) return false;
+    int first = 0;
+    while (!played[(size_t)first]) ++first;
+    click(first, false, false, played);
+    return true;
+}
+
+//==============================================================================
+void Sounds::write(const SlotSet& targets, Flag flag, bool value)
+{
+    bool changes = false;
+    for (int i = 0; i < Processor::numSlots; ++i) changes = changes || (targets[(size_t)i] && (processor.getSlot(i).*flag).load() != value);
+    if (!changes) return;
+    processor.recordUndoState();
+    {
+        const juce::ScopedLock lock(processor.getCallbackLock()); // all of them from the same audio block
+        for (int i = 0; i < Processor::numSlots; ++i) if (targets[(size_t)i]) (processor.getSlot(i).*flag).store(value);
+    }
+    processor.notifyStateChanged();
+}
+
+void Sounds::toggle(int slot, Flag flag)
+{
+    if (!exists(slot)) return;
+    SlotSet targets;
+    targets.set((size_t)slot);
+    write(isSelected(slot) ? selection : targets, flag, !(processor.getSlot(slot).*flag).load());
+}
+
+void Sounds::clear(Flag flag) { write(~SlotSet(), flag, false); }
 
 //==============================================================================
 double Sounds::get(int slot, Value v) const

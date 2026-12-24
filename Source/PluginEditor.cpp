@@ -1643,17 +1643,21 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
 }
 
 
-juce::File MultiSamplomaticAudioProcessorEditor::getReaperBridgeFolder() const
+static juce::File reaperBridgeFolder()
 {
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("MultiSamplOmaticV4");
 }
 
-void MultiSamplomaticAudioProcessorEditor::publishSelectedSlot()
+void publishActiveSlot(int slot)
 {
-    auto folder = getReaperBridgeFolder();
+    const auto folder = reaperBridgeFolder();
     folder.createDirectory();
-    folder.getChildFile("active_slot.txt").replaceWithText(juce::String(selectedSlot));
+    folder.getChildFile("active_slot.txt").replaceWithText(juce::String(slot));
 }
+
+juce::File MultiSamplomaticAudioProcessorEditor::getReaperBridgeFolder() const { return reaperBridgeFolder(); }
+
+void MultiSamplomaticAudioProcessorEditor::publishSelectedSlot() { publishActiveSlot(selectedSlot); }
 
 void MultiSamplomaticAudioProcessorEditor::timerCallback()
 {

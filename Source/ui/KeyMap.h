@@ -13,6 +13,7 @@ public:
     ~KeyMap() override { release(); }
     void update(); // call regularly: repaints only what changed since the last call
     void showAll();
+    bool isPlaying() const { return playing >= 0; } // a key is held with the mouse
     void zoom(float factor, float anchor = 0.5f); // anchor: the place that stays still, 0..1
 
     juce::String getTooltip() override { return hint; }

@@ -1,5 +1,6 @@
 #pragma once
 #include "KeyMap.h"
+#include "SoundList.h"
 
 namespace ui
 {
@@ -33,11 +34,13 @@ private:
     void showPage(Page);
     void undoOrRedo(bool redo);
     void refresh();
+    void shareActiveSlot();
     juce::String hintUnderMouse() const;
 
     MultiSamplomaticAudioProcessor& processor;
     juce::LookAndFeel& theme;
     Page page = Page::map;
+    int activeSlot = -1, activeSlotAge = 0; // for the REAPER bridge
     int shownPitchMode = 0, shownActivePitchMode = 0;
     juce::Rectangle<int> pagesArea;
 
@@ -46,6 +49,7 @@ private:
     FlatButton redoButton { "Redo", FlatButton::Style::plain, FlatButton::Icon::redo };
     FlatButton mapButton { "Map", FlatButton::Style::segment }, mixerButton { "Mixer", FlatButton::Style::segment }, liveButton { "Live", FlatButton::Style::segment };
     Sounds sounds { processor };
+    SoundList soundList { processor, sounds };
     KeyMap keyMap { processor, sounds };
     Placeholder placeholder;
     FlatButton pitchButton { "Pitch mode" }, followButton { "Follow keys" }, sizeButton { "Size" };

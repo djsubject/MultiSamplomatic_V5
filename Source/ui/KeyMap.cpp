@@ -1,7 +1,9 @@
 #include "KeyMap.h"
+#include "Names.h"
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <utility>
 
 namespace ui
 {
@@ -14,47 +16,6 @@ namespace
 
     bool isBlack(int note) { const int n = note % 12; return n == 1 || n == 3 || n == 6 || n == 8 || n == 10; }
     int whiteIndex(int note) { constexpr int index[] { 0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6 }; return index[note % 12]; }
-    juce::String noteName(int note) { return juce::MidiMessage::getMidiNoteName(note, true, true, 4); }
-
-    // Fitting names measures many shortened versions, so it adds up widths of single characters.
-    class CharacterWidths
-    {
-    public:
-        explicit CharacterWidths(const juce::Font& f)
-        {
-            for (int i = 0; i < 128; ++i)
-                widths[(size_t)i] = i < 32 ? 0.0f : juce::GlyphArrangement::getStringWidth(f, juce::String::charToString((juce::juce_wchar)i));
-        }
-        float of(const juce::String& s) const
-        {
-            float w = 0.0f;
-            for (auto p = s.getCharPointer(); !p.isEmpty();) { const auto c = p.getAndAdvance(); w += widths[c < 128 ? (size_t)c : (size_t)'m']; }
-            return w;
-        }
-    private:
-        std::array<float, 128> widths;
-    };
-    const CharacterWidths& widthsOf(bool semiBold)
-    {
-        static const CharacterWidths regular(font(textSize)), bold(font(textSize, true));
-        return semiBold ? bold : regular;
-    }
-
-    // Names in a kit usually differ at the end, so they are shortened in the middle.
-    juce::String shortened(const juce::String& name, float width, const CharacterWidths& widths)
-    {
-        if (widths.of(name) <= width) return name;
-        const auto dots = juce::String::charToString(0x2026);
-        int left = name.length() / 2, right = left;
-        juce::String result = name;
-        while (left > 0 || right < name.length())
-        {
-            result = name.substring(0, left) + dots + name.substring(right);
-            if (widths.of(result) <= width) break;
-            if (left > 0 && left >= name.length() - right) --left; else ++right;
-        }
-        return result;
-    }
 }
 
 KeyMap::KeyMap(Processor& p, Sounds& s) : processor(p), sounds(s)
@@ -142,7 +103,7 @@ void KeyMap::update()
         if (!sample) continue;
         refreshPicture(i, sample);
         now[(size_t)i] = { sample.get(), s.lowKey.load(), s.highKey.load(), s.midiNote.load(), s.lowVelocity.load(), s.highVelocity.load(),
-                           sounds.isSelected(i), sample->audio.getNumSamples() == 0, s.muted.load() };
+                           sounds.isSelected(i), sample->audio.getNumSamples() == 0, s.muted.load() || !sounds.isFound(i) };
         nowSounding[(size_t)i] = processor.activeSlotVoices[(size_t)i].load();
         soloed = soloed || s.soloed.load();
     }
@@ -160,11 +121,29 @@ void KeyMap::update()
     sounding = nowSounding;
     if (changed)
     {
-        looks = now;
-        painted = v;
-        focus = sounds.focused();
+        const auto before = std::exchange(looks, now);
+        const int focusBefore = std::exchange(focus, sounds.focused());
+        const bool sameView = v == std::exchange(painted, v);
         layOut();
-        repaint();
+        // While playing with MIDI follow, only the selection changes, many times a second.
+        juce::RectangleList<int> dirty;
+        bool selectionOnly = sameView;
+        for (int i = 0; i < Processor::numSlots; ++i)
+        {
+            auto was = before[(size_t)i];
+            const auto& is = looks[(size_t)i];
+            if (was == is && i != focus && i != focusBefore) continue;
+            was.selected = is.selected;
+            selectionOnly = selectionOnly && was == is;
+            if (is.sample) dirty.add(boxOf(is).getSmallestIntegerContainer());
+        }
+        if (selectionOnly)
+        {
+            dirty.add(keyboard.getSmallestIntegerContainer());
+            dirty.add(overview.getSmallestIntegerContainer());
+            for (const auto& area : dirty) repaint(area);
+        }
+        else repaint();
     }
     else
     {
@@ -225,25 +204,26 @@ juce::Rectangle<float> KeyMap::boxOf(const Look& l) const
 
 void KeyMap::placeText(Zone& z) const
 {
-    const auto& widths = widthsOf(looks[(size_t)z.slot].selected);
+    const bool bold = looks[(size_t)z.slot].selected;
+    const auto width = [bold](const juce::String& text) { return textWidth(text, textSize, bold); };
     auto name = pictures[(size_t)z.slot].name;
     if (z.stacked.count() > 1) name << "  " << juce::String::charToString(0x00d7) << (int)z.stacked.count();
     const float w = z.box.getWidth() - 2.0f, h = z.box.getHeight() - 2.0f;
     if (w >= wideZone)
     {
-        if (h > 44.0f && widths.of(name) > w - 14.0f)
+        if (h > 44.0f && width(name) > w - 14.0f)
             for (int i = 1; i < name.length(); ++i)
-                if (juce::String("-_ ").containsChar(name[i - 1]) && widths.of(name.substring(0, i)) <= w - 12.0f && widths.of(name.substring(i)) <= w - 12.0f)
+                if (juce::String("-_ ").containsChar(name[i - 1]) && width(name.substring(0, i)) <= w - 12.0f && width(name.substring(i)) <= w - 12.0f)
                 {
                     z.line1 = name.substring(0, i); z.line2 = name.substring(i);
                     return;
                 }
-        if (h >= 16.0f) z.line1 = shortened(name, w - 14.0f, widths);
+        if (h >= 16.0f) z.line1 = shortened(name, w - 14.0f, textSize, bold);
     }
     else if (w >= 13.0f && h > 40.0f)
     {
         z.vertical = true;
-        z.line1 = shortened(name, h - 16.0f, widths);
+        z.line1 = shortened(name, h - 16.0f, textSize, bold);
     }
 }
 
@@ -391,7 +371,7 @@ void KeyMap::paintKeyboard(juce::Graphics& g) const
         if (!g.clipRegionIntersects(key.getSmallestIntegerContainer())) continue;
         g.setColour(heldKeys[(size_t)n] ? colours::accent : inZone(n) ? whiteInZone : whiteKey);
         g.fillRoundedRectangle(key.reduced(0.5f, 0.0f), juce::jmin(3.0f, key.getWidth() / 4.0f));
-        if (n % 12 == 0 && widthsOf(false).of(noteName(n)) * smallText / textSize <= key.getWidth())
+        if (n % 12 == 0 && textWidth(noteName(n), smallText) <= key.getWidth())
         {
             g.setColour(juce::Colour(0xff4c545d));
             g.drawText(noteName(n), key.withTrimmedTop(key.getHeight() - 16.0f), juce::Justification::centred, false);
@@ -466,7 +446,7 @@ void KeyMap::showLabel(const juce::String& text, juce::Point<float> p)
     juce::Rectangle<int> area;
     if (text.isNotEmpty())
     {
-        const int width = juce::jmin(getWidth() - 8, (int)std::ceil(widthsOf(false).of(text)) + 18);
+        const int width = juce::jmin(getWidth() - 8, (int)std::ceil(textWidth(text, textSize)) + 18);
         area = { juce::jlimit(4, juce::jmax(4, getWidth() - width - 4), (int)p.x + 14), juce::jlimit(4, juce::jmax(4, getHeight() - 28), (int)p.y - 34), width, 24 };
     }
     if (text == label && area == labelArea) return;
@@ -546,7 +526,7 @@ void KeyMap::mouseDown(const juce::MouseEvent& e)
     const auto found = soundsUnder(e.position);
     wasSelected = !found.empty() && sounds.isSelected(found.front());
     if (!found.empty() && (!wasSelected || e.mods.isCtrlDown() || e.mods.isShiftDown()))
-        sounds.click(found.front(), e.mods.isCtrlDown(), e.mods.isShiftDown(), sounds.all());
+        sounds.click(found.front(), e.mods.isCtrlDown(), e.mods.isShiftDown(), sounds.found());
     update();
 }
 

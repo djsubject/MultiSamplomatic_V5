@@ -918,6 +918,7 @@ void MultiSamplomaticAudioProcessor::startVoice(int slotIndex, float velocity, i
     const int noteOffset = triggeredNote >= 0 ? triggeredNote - rootKey : 0;
     chosen->baseIncrement = (sample->sourceRate / currentSampleRate) * std::pow(2.0, ((double)slot.pitch.load() + noteOffset) / 12.0);
     chosen->keepsLength = pitchShifters != nullptr;
+    chosen->directPosition = chosen->position;
     chosen->sourceStep = sample->sourceRate / currentSampleRate;
     chosen->midiChannel = juce::jlimit(1, 16, midiChannel);
     chosen->triggeredNote = triggeredNote;
@@ -975,7 +976,7 @@ void MultiSamplomaticAudioProcessor::updatePitchShifters()
     int requested = pitchMode.load();
     if (requested == projectPitchMode) requested = reaperPitchShift.getProjectMode();
     const int mode = reaperPitchShift.isSupported(requested) ? requested : classicPitchMode;
-    if (mode == activePitchMode.load() && (mode == classicPitchMode || preparedPitchRate == currentSampleRate)) return;
+    if (mode == preparedPitchMode && (mode == classicPitchMode || preparedPitchRate == currentSampleRate)) return;
 
     std::unique_ptr<PitchShifters> replacement;
     if (mode != classicPitchMode)
@@ -983,29 +984,32 @@ void MultiSamplomaticAudioProcessor::updatePitchShifters()
         replacement = std::make_unique<PitchShifters>();
         for (size_t i = 0; i < replacement->size(); ++i)
         {
-            auto& engine = (*replacement)[i].engine;
-            engine = reaperPitchShift.createShifter(mode, currentSampleRate);
-            if (engine == nullptr) { replacement.reset(); break; }
-            // REAPER allocates an engine's buffers on first use: up to about 8 MB each.
-            // Warm up the voices that are used first; the rest only cost memory if played.
-            if (i >= 8) continue;
+            auto& shifter = (*replacement)[i];
+            shifter.engine = reaperPitchShift.createShifter(mode, currentSampleRate);
+            if (shifter.engine == nullptr) { replacement.reset(); break; }
+            // REAPER allocates an engine's buffers on first use: up to about 8 MB each. Doing that
+            // while playing live can cause a dropout, so live playback only uses warm engines.
+            if (i >= maxLiveShifters) continue;
             std::array<double, 64> output;
-            for (int fed = 0; fed < (1 << 17) && engine->GetSamples(32, output.data()) <= 0; fed += 64)
+            for (int fed = 0; fed < maxPrimingFrames && shifter.engine->GetSamples(32, output.data()) <= 0; fed += 64)
             {
-                auto* input = engine->GetBuffer(64);
+                auto* input = shifter.engine->GetBuffer(64);
                 if (input == nullptr) break;
                 std::fill_n(input, 128, 0.0);
-                engine->BufferDone(64);
+                shifter.engine->BufferDone(64);
             }
-            engine->Reset();
+            shifter.engine->Reset();
+            shifter.warm = true;
         }
     }
+    const int active = replacement != nullptr ? mode : classicPitchMode;
     {
         const juce::ScopedLock lock(getCallbackLock());
         for (auto& voice : voices) voice.active = false; // their playback speed is about to change meaning
         pitchShifters.swap(replacement);
     }
-    activePitchMode.store(mode);
+    activePitchMode.store(active);
+    preparedPitchMode = mode;
     preparedPitchRate = currentSampleRate;
 }
 
@@ -1059,69 +1063,194 @@ void MultiSamplomaticAudioProcessor::readSourceFrame(const SampleData& sample, c
     position += region.reverse ? -step : step;
 }
 
-void MultiSamplomaticAudioProcessor::readPitchShiftedFrame(Voice& voice, const SampleData& sample, const PlaybackRegion& region, float& left, float& right)
+// Feeds up to maxFrames of source audio into the voice's pitch shifter until it has output.
+// Returns the number of frames fed.
+int MultiSamplomaticAudioProcessor::feedPitchShifter(Voice& voice, const SampleData& sample, const PlaybackRegion& region, int maxFrames)
 {
-    // Unshifted notes bypass the shifter: they stay free of its artefacts and CPU cost.
-    if (!voice.shifting && std::abs(voice.pitchRatio - 1.0) < 1.0e-6)
+    auto& shifter = (*pitchShifters)[(size_t)voice.shifter];
+    if (shifter.ratio != voice.pitchRatio)
     {
-        double position = voice.position;
-        readSourceFrame(sample, region, position, voice.sourceStep, left, right);
-        voice.shiftMix = 0.0f; // a later pitch bend has to fade the shifter in
-        return;
+        shifter.ratio = voice.pitchRatio;
+        shifter.engine->set_shift(voice.pitchRatio);
     }
-
-    auto& shifter = (*pitchShifters)[(size_t)(&voice - voices.data())];
-    if (!voice.shifting)
+    shifter.next = shifter.available = 0;
+    for (int fed = 0;; fed += 64)
     {
-        voice.shifting = true;
+        shifter.available = juce::jmax(0, shifter.engine->GetSamples((int)shifter.frames.size() / 2, shifter.frames.data()));
+        if (shifter.available > 0 || fed >= maxFrames) return fed;
+        auto* input = shifter.engine->GetBuffer(64);
+        if (input == nullptr) return maxFrames;
+        for (int i = 0; i < 64; ++i)
+        {
+            float l, r;
+            readSourceFrame(sample, region, shifter.readPosition, voice.sourceStep, l, r);
+            input[2 * i] = l;
+            input[2 * i + 1] = r;
+        }
+        shifter.engine->BufferDone(64);
+        shifterFramesFed += 64;
+    }
+}
+
+// Gives the voice a free pitch shifter. Without one the voice keeps playing resampled.
+bool MultiSamplomaticAudioProcessor::acquirePitchShifter(Voice& voice)
+{
+    std::bitset<64> used;
+    for (const auto& v : voices)
+        if (v.active && v.shifter >= 0) used.set((size_t)v.shifter);
+    for (size_t i = 0; i < pitchShifters->size(); ++i)
+    {
+        auto& shifter = (*pitchShifters)[i];
+        if (used.test(i) || !(shifter.warm || isNonRealtime())) continue;
         shifter.engine->Reset();
         shifter.engine->set_shift(voice.pitchRatio);
         shifter.ratio = voice.pitchRatio;
         shifter.readPosition = voice.position;
         shifter.next = shifter.available = 0;
+        shifter.primed = shifter.produced = shifter.consumed = 0;
+        voice.shifter = (int)i;
+        voice.shifterLag = 0;
+        return true;
     }
-    if (shifter.next >= shifter.available)
+    voice.shifterState = Voice::ShifterState::unavailable;
+    return false;
+}
+
+// A pitch shifter needs thousands of frames before its first output. Producing them within one
+// block takes longer than a small live buffer lasts, so this work is spread over several blocks.
+// Until its shifter has caught up, a voice plays resampled: at the right pitch and without latency.
+void MultiSamplomaticAudioProcessor::primePitchShifters(int blockFrames)
+{
+    if (pitchShifters == nullptr || isNonRealtime()) return;
+    // Voices that already use their shifter have done part of this block's work.
+    int budget = juce::jmax(256, 4 * blockFrames, 8 * blockFrames - shifterFramesFed);
+    shifterFramesFed = 0;
+    while (budget > 0)
     {
-        if (shifter.ratio != voice.pitchRatio)
+        Voice* next = nullptr; // oldest first, so that voices become ready one after another
+        for (auto& v : voices)
+            if (v.active && v.shifterState == Voice::ShifterState::priming && (next == nullptr || v.age < next->age)) next = &v;
+        if (next == nullptr) return;
+        auto& voice = *next;
+        const auto& slot = slots[(size_t)voice.slot];
+        const auto* sample = slot.sample.get();
+        if (sample == nullptr || sample->audio.getNumSamples() == 0) { voice.active = false; continue; }
+        if (voice.shifter < 0 && !acquirePitchShifter(voice)) continue;
+        auto& shifter = (*pitchShifters)[(size_t)voice.shifter];
+        const auto region = playbackRegion(voice, slot, *sample);
+        while (budget > 0 && voice.shifterState == Voice::ShifterState::priming)
         {
-            shifter.ratio = voice.pitchRatio;
-            shifter.engine->set_shift(voice.pitchRatio);
-        }
-        shifter.next = shifter.available = 0;
-        // Bounded so that an engine which never answers cannot stall the audio thread.
-        for (int fed = 0; fed < (1 << 17); fed += 64)
-        {
-            shifter.available = shifter.engine->GetSamples((int)shifter.frames.size() / 2, shifter.frames.data());
-            if (shifter.available > 0) break;
-            auto* input = shifter.engine->GetBuffer(64);
-            if (input == nullptr) break;
-            for (int i = 0; i < 64; ++i)
+            const int fed = feedPitchShifter(voice, *sample, region, 64);
+            budget -= juce::jmax(8, fed);
+            shifter.primed += fed;
+            if (shifter.available > 0)
             {
-                float l, r;
-                readSourceFrame(sample, region, shifter.readPosition, voice.sourceStep, l, r);
-                input[2 * i] = l;
-                input[2 * i + 1] = r;
+                // Output that lies in the past is only kept for aligning the transition.
+                for (int i = 0; i < shifter.available; ++i)
+                    shifter.push((float)shifter.frames[(size_t)(2 * i)], (float)shifter.frames[(size_t)(2 * i + 1)]);
+                shifter.available = 0;
+                if (shifter.produced >= voice.shifterLag + alignmentWindow) joinPitchShifter(voice, *sample, region);
             }
-            shifter.engine->BufferDone(64);
+            else if (shifter.primed >= maxPrimingFrames)
+                voice.shifterState = Voice::ShifterState::unavailable;
         }
     }
-    float shiftedLeft = 0.0f, shiftedRight = 0.0f;
-    if (shifter.next < shifter.available)
+}
+
+// The shifter has caught up. Start it up to 10 ms late, where its waveform best matches
+// the resampled one, so that the crossfade between them does not cancel.
+void MultiSamplomaticAudioProcessor::joinPitchShifter(Voice& voice, const SampleData& sample, const PlaybackRegion& region)
+{
+    auto& shifter = (*pitchShifters)[(size_t)voice.shifter];
+    std::array<float, alignmentWindow / 2> direct;
+    double position = voice.directPosition;
+    for (auto& value : direct)
     {
-        shiftedLeft = (float)shifter.frames[(size_t)(2 * shifter.next)];
-        shiftedRight = (float)shifter.frames[(size_t)(2 * shifter.next + 1)];
-        ++shifter.next;
+        float l, r, unused;
+        readSourceFrame(sample, region, position, voice.sourceStep * voice.pitchRatio, l, r);
+        value = l + r;
+        readSourceFrame(sample, region, position, voice.sourceStep * voice.pitchRatio, unused, unused);
+    }
+    const int longest = juce::jmin(maxAlignment, voice.shifterLag);
+    float best = 0.0f;
+    int lag = 0;
+    for (int candidate = 0; candidate <= longest; candidate += 2)
+    {
+        float product = 0.0f, energy = 1.0e-9f;
+        const int first = voice.shifterLag - candidate;
+        for (int i = 0; i < (int)direct.size(); ++i)
+        {
+            const float value = shifter.history(first + 2 * i, 0) + shifter.history(first + 2 * i, 1);
+            product += value * direct[(size_t)i];
+            energy += value * value;
+        }
+        const float match = product > 0.0f ? product * product / energy : 0.0f;
+        if (match > best) { best = match; lag = candidate; }
+    }
+    shifter.consumed = voice.shifterLag - lag;
+    voice.shifterState = Voice::ShifterState::running;
+}
+
+void MultiSamplomaticAudioProcessor::readPitchShiftedFrame(Voice& voice, const SampleData& sample, const PlaybackRegion& region, float& left, float& right)
+{
+    using State = Voice::ShifterState;
+    // Unshifted notes bypass the shifter: they stay free of its artefacts and CPU cost.
+    if (voice.shifterState == State::idle && std::abs(voice.pitchRatio - 1.0) >= 1.0e-6)
+    {
+        voice.shifterState = State::priming;
+        // Offline there is no deadline: use the shifter from the first frame.
+        if (isNonRealtime() && acquirePitchShifter(voice))
+        {
+            voice.shifterState = State::running;
+            if (!voice.playedDirect) voice.shiftMix = 1.0f;
+        }
+    }
+
+    left = right = 0.0f;
+    if (voice.shiftMix < 1.0f)
+    {
+        readSourceFrame(sample, region, voice.directPosition, voice.sourceStep * voice.pitchRatio, left, right);
+        voice.playedDirect = true;
+    }
+    if (voice.shifterState == State::priming) ++voice.shifterLag;
+    if (voice.shifterState != State::running) return;
+
+    auto& shifter = (*pitchShifters)[(size_t)voice.shifter];
+    float shiftedLeft = 0.0f, shiftedRight = 0.0f;
+    if (shifter.consumed < shifter.produced)
+    {
+        shiftedLeft = shifter.history(shifter.consumed, 0);
+        shiftedRight = shifter.history(shifter.consumed, 1);
+        ++shifter.consumed;
+    }
+    else
+    {
+        if (shifter.next >= shifter.available) feedPitchShifter(voice, sample, region, maxPrimingFrames);
+        if (shifter.next < shifter.available)
+        {
+            shiftedLeft = (float)shifter.frames[(size_t)(2 * shifter.next)];
+            shiftedRight = (float)shifter.frames[(size_t)(2 * shifter.next + 1)];
+            ++shifter.next;
+        }
+        else
+        {
+            // The engine does not answer. Do not ask again for every following frame.
+            voice.shifterState = State::unavailable;
+            voice.directPosition = voice.position;
+            voice.shiftMix = 0.0f;
+        }
     }
     if (voice.shiftMix < 1.0f)
     {
-        double position = voice.position;
-        readSourceFrame(sample, region, position, voice.sourceStep, left, right);
         voice.shiftMix = juce::jmin(1.0f, voice.shiftMix + 1.0f / (0.005f * (float)currentSampleRate));
-        shiftedLeft = left + voice.shiftMix * (shiftedLeft - left);
-        shiftedRight = right + voice.shiftMix * (shiftedRight - right);
+        left += voice.shiftMix * (shiftedLeft - left);
+        right += voice.shiftMix * (shiftedRight - right);
     }
-    left = shiftedLeft;
-    right = shiftedRight;
+    else
+    {
+        left = shiftedLeft;
+        right = shiftedRight;
+    }
 }
 
 void MultiSamplomaticAudioProcessor::handleMidiEvent(const juce::MidiMessageMetadata& event, bool& cancelAudition)
@@ -1498,6 +1627,7 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
         renderChunk(buffer, n, end - n);
         n = end;
     }
+    primePitchShifters(numSamples);
     // Never drop events placed at or after the end: a lost note-off would leave a note hanging.
     for (; event != eventEnd; ++event)
         handleMidiEvent(*event, cancelAudition);

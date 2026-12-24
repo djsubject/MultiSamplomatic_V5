@@ -215,18 +215,37 @@ private:
         bool keepsLength = false;
         double sourceStep = 1.0;
         double pitchRatio = 1.0;
-        bool shifting = false;
-        float shiftMix = 1.0f;
+        // idle: untransposed so far; priming: plays resampled while its shifter catches up;
+        // unavailable: stays resampled, because no shifter is free or it does not answer.
+        enum class ShifterState { idle, priming, running, unavailable };
+        ShifterState shifterState = ShifterState::idle;
+        int shifter = -1;       // index in pitchShifters
+        int shifterLag = 0;     // frames played since priming began
+        double directPosition = 0.0; // position of the resampled signal
+        bool playedDirect = false;
+        float shiftMix = 0.0f;  // 0 resampled, 1 pitch shifter
     };
+
+    // How far the start of a pitch shifter may be moved to align it with the resampled signal.
+    static constexpr int maxAlignment = 480, alignmentWindow = 480;
+    static constexpr int maxPrimingFrames = 1 << 17;
+    // REAPER's engines need up to 8 MB each, so only this many are kept ready for live playback.
+    static constexpr size_t maxLiveShifters = 16;
 
     // Reads ahead of its voice so that the shifter's latency is never heard.
     struct PitchShifter
     {
         std::unique_ptr<IReaperPitchShift> engine;
+        bool warm = false;
         double readPosition = 0.0;
         double ratio = 1.0;
         int next = 0, available = 0;
         std::array<double, 64> frames {}; // interleaved stereo
+        // Most recent output while priming, addressed by the number of frames since the start.
+        int primed = 0, produced = 0, consumed = 0;
+        std::array<float, 2048 * 2> recent {};
+        float& history(int frame, int channel) { return recent[(size_t)(2 * (frame & 2047) + channel)]; }
+        void push(float l, float r) { history(produced, 0) = l; history(produced, 1) = r; ++produced; }
     };
 
     struct PlaybackRegion
@@ -277,11 +296,12 @@ private:
     static constexpr size_t maxUndoRetainedAudioBytes = 256u * 1024u * 1024u;
     std::array<Slot, numSlots> slots;
     std::array<Voice, 64> voices;
-    using PitchShifters = std::array<PitchShifter, 64>; // one per voice
+    using PitchShifters = std::array<PitchShifter, 64>; // shared by the voices
     std::unique_ptr<PitchShifters> pitchShifters; // null while playing classic; swapped under the callback lock
     std::atomic<int> pitchMode { classicPitchMode };
     ReaperPitchShiftApi reaperPitchShift;
     std::atomic<int> activePitchMode { classicPitchMode };
+    int preparedPitchMode = classicPitchMode; // differs from the active mode if REAPER could not create it
     double preparedPitchRate = 0.0;
     juce::CriticalSection pitchShifterUpdateLock; // always taken before the callback lock
     void timerCallback() override { updatePitchShifters(); } // notices changes of the project's default mode
@@ -289,6 +309,11 @@ private:
     void updatePitchShifters();
     void applyVoiceBend(Voice& voice, double bendRatio);
     static void readSourceFrame(const SampleData& sample, const PlaybackRegion& region, double& position, double step, float& left, float& right);
+    int shifterFramesFed = 0; // in the current block
+    int feedPitchShifter(Voice& voice, const SampleData& sample, const PlaybackRegion& region, int maxFrames);
+    bool acquirePitchShifter(Voice& voice);
+    void primePitchShifters(int blockFrames);
+    void joinPitchShifter(Voice& voice, const SampleData& sample, const PlaybackRegion& region);
     void readPitchShiftedFrame(Voice& voice, const SampleData& sample, const PlaybackRegion& region, float& left, float& right);
     juce::AudioFormatManager formatManager;
     float smoothedMasterGain = 1.0f, smoothedMasterPan = 0.0f;

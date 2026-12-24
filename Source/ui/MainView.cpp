@@ -160,6 +160,8 @@ bool MainView::keyPressed(const juce::KeyPress& key)
         undoOrRedo(mods.isShiftDown()); // consumed even with nothing to undo, so that the host does not undo instead
         return true;
     }
+    if (key == juce::KeyPress::escapeKey) return keyMap.cancelGesture();
+    if (key == juce::KeyPress::deleteKey && page == Page::map) { sounds.remove(sounds.selected()); refresh(); return true; }
     if (page == Page::live) return false;
     const bool commandOnly = mods.isCtrlDown() && !mods.isAltDown() && !mods.isShiftDown();
     if (commandOnly && (key.getKeyCode() == 'A' || key.getKeyCode() == 'a')) { sounds.select(sounds.found()); refresh(); return true; }

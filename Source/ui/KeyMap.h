@@ -14,12 +14,13 @@ public:
     void update(); // call regularly: repaints only what changed since the last call
     void showAll();
     bool isPlaying() const { return playing >= 0; } // a key is held with the mouse
+    bool cancelGesture(); // Esc: undoes the zone drag or selection frame in progress
     void zoom(float factor, float anchor = 0.5f); // anchor: the place that stays still, 0..1
 
     juce::String getTooltip() override { return hint; }
     void paint(juce::Graphics&) override;
     void resized() override;
-    void visibilityChanged() override { if (!isVisible()) release(); }
+    void visibilityChanged() override;
     void mouseMove(const juce::MouseEvent&) override;
     void mouseExit(const juce::MouseEvent&) override;
     void mouseDown(const juce::MouseEvent&) override;
@@ -71,7 +72,14 @@ private:
     void showLabel(const juce::String&, juce::Point<float>);
     void play(Key);
     void release();
-    void showMenu();
+    void showMenu(juce::Point<float>);
+    void showChanges();
+
+    int edgesAt(int slot, juce::Point<float>) const;
+    void setEditCursor(int edges);
+    void moveZones();
+    void scrollWhileEditing();
+    void drawFrame(juce::Point<float> corner);
 
     void paintZones(juce::Graphics&) const;
     void paintZone(juce::Graphics&, const Zone&) const;
@@ -91,11 +99,16 @@ private:
     int focus = -1;
     juce::Rectangle<float> plot, keyboard, overview;
 
-    enum class Gesture { none, click, play, scroll, overview };
+    enum class Gesture { none, click, play, scroll, overview, edit, frame };
     Gesture gesture = Gesture::none;
     bool moved = false, wasSelected = false;
     float viewAtStart = 0.0f;
     int playing = -1;
+    int grabbed = -1, edges = Sounds::none; // the zone under the mouse
+    bool copying = false;
+    juce::Point<float> pressedAt, pointer;
+    juce::Rectangle<float> marquee; // selects what it touches
+    SlotSet selectedBefore;
 
     juce::String hint, label;
     juce::Rectangle<int> labelArea;

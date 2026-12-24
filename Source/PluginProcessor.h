@@ -118,6 +118,9 @@ public:
     std::atomic<int> heldKeyboardNote { -1 };
     void clearSample(int slot);
     int duplicateZone(int source, int low, int root, int high, int vlo, int vhi);
+    // Copies to the first empty slots, in one undo step. Returns the new slots in the same order,
+    // or nothing if there is no room for all of them.
+    std::vector<int> duplicateSlots(const std::vector<int>& sources);
     bool deleteSlots(const std::array<bool, numSlots>& remove);
     Slot& getSlot(int i) { return slots[(size_t) juce::jlimit(0, numSlots - 1, i)]; }
     const Slot& getSlot(int i) const { return slots[(size_t) juce::jlimit(0, numSlots - 1, i)]; }

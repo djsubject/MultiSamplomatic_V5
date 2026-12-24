@@ -330,6 +330,28 @@ int MultiSamplomaticAudioProcessor::duplicateZone(int source, int low, int root,
     return dest;
 }
 
+std::vector<int> MultiSamplomaticAudioProcessor::duplicateSlots(const std::vector<int>& sources)
+{
+    auto state = makeUndoSnapshot();
+    std::vector<int> copies;
+    int dest = 0;
+    for (const int source : sources)
+    {
+        if (source < 0 || source >= numSlots || !state.slots[(size_t)source].sample) return {};
+        while (dest < numSlots && state.slots[(size_t)dest].sample) ++dest;
+        if (dest == numSlots) return {};
+        state.slots[(size_t)dest] = state.slots[(size_t)source];
+        state.slots[(size_t)dest].assigned = true;
+        copies.push_back(dest);
+    }
+    if (copies.empty()) return {};
+    state.laneCount = juce::jmax(state.laneCount, juce::jmin(numSlots, copies.back() + 2));
+    recordUndoState();
+    restoreUndoSnapshot(state);
+    pruneUndoHistoryMemory();
+    return copies;
+}
+
 bool MultiSamplomaticAudioProcessor::deleteSlots(const std::array<bool, numSlots>& remove)
 {
     auto state = makeUndoSnapshot();

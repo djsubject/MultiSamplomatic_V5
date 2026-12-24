@@ -1,5 +1,6 @@
 #include "KeyMap.h"
 #include "Names.h"
+#include "SoundMenu.h"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -91,6 +92,12 @@ void KeyMap::refreshPicture(int slot, const std::shared_ptr<const Processor::Sam
 
 // Notes, automation, undo and the classic window change things without telling this view.
 void KeyMap::update()
+{
+    scrollWhileEditing();
+    showChanges();
+}
+
+void KeyMap::showChanges()
 {
     std::array<Look, (size_t)Processor::numSlots> now;
     SlotSet nowSounding;
@@ -235,6 +242,11 @@ void KeyMap::paint(juce::Graphics& g)
     paintZones(g);
     paintKeyboard(g);
     paintOverview(g);
+    if (!marquee.isEmpty())
+    {
+        g.setColour(colours::accent.withAlpha(0.13f)); g.fillRect(marquee);
+        g.setColour(colours::accent); g.drawRect(marquee, 1.0f);
+    }
     if (label.isNotEmpty())
     {
         g.setColour(colours::strong);
@@ -472,8 +484,11 @@ void KeyMap::hover(juce::Point<float> p)
     }
     else
     {
-        hint = found.size() > 1 ? "Click to select, click again for the sound below" : found.empty() ? "Wheel to zoom, right-drag to scroll" : "Click to select, right-drag to scroll";
-        setMouseCursor(juce::MouseCursor::NormalCursor);
+        const int under = found.empty() ? 0 : edgesAt(found.front(), p);
+        if (found.empty()) hint = "Drag to select several, wheel to zoom, right-drag to scroll";
+        else hint = juce::String(under != Sounds::none ? "Drag to resize the zone" : "Drag to move, Alt-drag to copy, right-click for more")
+                  + (found.size() > 1 ? ", click again for the sound below" : "");
+        if (found.empty()) setMouseCursor(juce::MouseCursor::NormalCursor); else setEditCursor(under);
         // Name what the zone itself has no room for.
         if (!found.empty() && (found.size() > 1 || boxOf(looks[(size_t)found.front()]).getWidth() < wideZone))
         {
@@ -509,6 +524,8 @@ void KeyMap::mouseDown(const juce::MouseEvent& e)
 {
     moved = false;
     gesture = Gesture::none;
+    grabbed = -1;
+    pressedAt = pointer = e.position;
     viewAtStart = view().start;
     showLabel({}, {});
     if (e.mods.isRightButtonDown() || e.mods.isMiddleButtonDown()) { gesture = Gesture::scroll; return; }
@@ -522,11 +539,24 @@ void KeyMap::mouseDown(const juce::MouseEvent& e)
     }
     if (const auto key = keyUnder(e.position); key.note >= 0) { gesture = Gesture::play; play(key); return; }
     if (!plot.contains(e.position)) return;
-    gesture = Gesture::click;
     const auto found = soundsUnder(e.position);
-    wasSelected = !found.empty() && sounds.isSelected(found.front());
-    if (!found.empty() && (!wasSelected || e.mods.isCtrlDown() || e.mods.isShiftDown()))
+    if (found.empty())
+    {
+        gesture = Gesture::frame;
+        selectedBefore = e.mods.isCtrlDown() || e.mods.isShiftDown() ? sounds.selected() : SlotSet();
+        return;
+    }
+    gesture = Gesture::click;
+    wasSelected = sounds.isSelected(found.front());
+    if (!wasSelected || e.mods.isCtrlDown() || e.mods.isShiftDown())
         sounds.click(found.front(), e.mods.isCtrlDown(), e.mods.isShiftDown(), sounds.found());
+    if (sounds.isSelected(found.front()))
+    {
+        grabbed = found.front();
+        copying = e.mods.isAltDown();
+        edges = copying ? Sounds::none : edgesAt(grabbed, e.position);
+        sounds.focusOn(grabbed);
+    }
     update();
 }
 
@@ -537,6 +567,15 @@ void KeyMap::mouseDrag(const juce::MouseEvent& e)
     const float threshold = gesture == Gesture::overview || e.mods.isMiddleButtonDown() ? 1.0f : 4.0f;
     if (!moved && e.getOffsetFromDragStart().toFloat().getDistanceFromOrigin() < threshold) return;
     moved = true;
+    pointer = e.position;
+    if (gesture == Gesture::click && grabbed >= 0)
+    {
+        gesture = Gesture::edit;
+        sounds.beginZoneDrag(edges, sounds.selected(), copying);
+        if (copying) setMouseCursor(juce::MouseCursor::CopyingCursor);
+    }
+    if (gesture == Gesture::edit) { moveZones(); showChanges(); }
+    if (gesture == Gesture::frame) drawFrame(e.position);
     if (gesture != Gesture::scroll && gesture != Gesture::overview) return;
     setMouseCursor(juce::MouseCursor::DraggingHandCursor);
     const float distance = e.position.x - e.mouseDownPosition.x;
@@ -551,13 +590,23 @@ void KeyMap::mouseUp(const juce::MouseEvent& e)
     else if (finished == Gesture::scroll || finished == Gesture::overview)
     {
         if (moved) { processor.notifyStateChanged(); repaint(overview.getSmallestIntegerContainer()); }
-        else if (e.mods.isRightButtonDown()) showMenu();
+        else if (e.mods.isRightButtonDown()) { moved = false; showMenu(e.position); return; }
+    }
+    else if (finished == Gesture::edit)
+    {
+        sounds.endDrag();
+        if (!juce::exactlyEqual(view().start, viewAtStart)) processor.notifyStateChanged();
+    }
+    else if (finished == Gesture::frame)
+    {
+        if (!moved) sounds.select(selectedBefore);
+        repaint(std::exchange(marquee, {}).getSmallestIntegerContainer().expanded(1));
+        update();
     }
     else if (finished == Gesture::click && !moved && !e.mods.isCtrlDown() && !e.mods.isShiftDown())
     {
         auto found = soundsUnder(e.position);
-        if (found.empty()) sounds.select({});
-        else if (wasSelected)
+        if (wasSelected && !found.empty())
         {
             // One of several selected sounds becomes the only one; otherwise go on to the sound below.
             const int current = found.front();
@@ -588,17 +637,111 @@ void KeyMap::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDet
     hover(e.position);
 }
 
-void KeyMap::showMenu()
+//==============================================================================
+int KeyMap::edgesAt(int slot, juce::Point<float> p) const
 {
+    const auto box = boxOf(looks[(size_t)slot]);
+    // Small zones keep a middle part that moves them.
+    const float x = juce::jmin(7.0f, box.getWidth() * 0.28f), y = juce::jmin(7.0f, box.getHeight() * 0.28f);
+    int found = Sounds::none;
+    if (p.x - box.getX() <= x) found |= Sounds::low; else if (box.getRight() - p.x <= x) found |= Sounds::high;
+    if (p.y - box.getY() <= y) found |= Sounds::top; else if (box.getBottom() - p.y <= y) found |= Sounds::bottom;
+    return found;
+}
+
+void KeyMap::setEditCursor(int at)
+{
+    using Cursor = juce::MouseCursor;
+    const bool side = (at & (Sounds::low | Sounds::high)) != 0, upright = (at & (Sounds::top | Sounds::bottom)) != 0;
+    const bool falling = at == (Sounds::low | Sounds::top) || at == (Sounds::high | Sounds::bottom);
+    setMouseCursor(side && upright ? (falling ? Cursor::TopLeftCornerResizeCursor : Cursor::TopRightCornerResizeCursor)
+                   : side ? Cursor::LeftRightResizeCursor : upright ? Cursor::UpDownResizeCursor : Cursor::UpDownLeftRightResizeCursor);
+}
+
+void KeyMap::moveZones()
+{
+    const auto v = view();
+    const float x = juce::jlimit(plot.getX(), plot.getRight(), pointer.x);
+    sounds.dragZones(juce::roundToInt((x - pressedAt.x) * v.span / plot.getWidth() + v.start - viewAtStart),
+                     juce::roundToInt((pressedAt.y - pointer.y) * 127.0f / plot.getHeight()));
+
+    if (copying && !sounds.canDuplicate(sounds.selected()) && sounds.isSelected(grabbed)) { showLabel("No room for a copy: there are 128 slots", pointer); return; }
+    const int shown = sounds.focused();
+    if (shown < 0) { showLabel({}, {}); return; }
+    const auto get = [&](Value value) { return (int)sounds.get(shown, value); };
+    const auto dash = juce::String::charToString(0x2013);
+    const int low = get(Value::lowKey), high = get(Value::highKey);
+    showLabel((low == high ? noteName(low) : noteName(low) + dash + noteName(high) + ", root " + noteName(get(Value::root)))
+              + ", velocity " + juce::String(get(Value::lowVelocity)) + dash + juce::String(get(Value::highVelocity)), pointer);
+}
+
+// Zones can be dragged beyond the part in view.
+void KeyMap::scrollWhileEditing()
+{
+    if (gesture != Gesture::edit || (edges != Sounds::none && (edges & (Sounds::low | Sounds::high)) == 0)) return;
+    const auto v = view();
+    const float margin = juce::jmin(24.0f, plot.getWidth() * 0.2f);
+    const float pull = juce::jlimit(0.0f, 1.0f, (pointer.x - plot.getRight() + margin) / margin) - juce::jlimit(0.0f, 1.0f, (plot.getX() + margin - pointer.x) / margin);
+    const float start = juce::jlimit(0.0f, 128.0f - v.span, v.start + pull); // up to one key each time
+    if (juce::exactlyEqual(start, v.start)) return;
+    processor.mappingStart.store(start);
+    moveZones();
+}
+
+void KeyMap::drawFrame(juce::Point<float> corner)
+{
+    const auto before = marquee;
+    marquee = juce::Rectangle<float>(pressedAt, plot.getConstrainedPoint(corner)).expanded(0.5f); // never without a width or height
+    auto wanted = selectedBefore;
+    for (int i = 0; i < Processor::numSlots; ++i)
+        if (looks[(size_t)i].sample && sounds.isFound(i) && boxOf(looks[(size_t)i]).intersects(marquee)) wanted.set((size_t)i);
+    sounds.select(wanted);
+    for (const auto& area : { before, marquee }) repaint(area.getSmallestIntegerContainer().expanded(1));
+    showChanges();
+}
+
+bool KeyMap::cancelGesture()
+{
+    if (gesture != Gesture::edit && gesture != Gesture::frame) return false;
+    if (gesture == Gesture::edit) sounds.cancelDrag(); else sounds.select(selectedBefore);
+    gesture = Gesture::none;
+    marquee = {};
+    showLabel({}, {});
+    setMouseCursor(juce::MouseCursor::NormalCursor);
+    repaint();
+    update();
+    return true;
+}
+
+void KeyMap::visibilityChanged()
+{
+    if (isVisible()) return;
+    release();
+    if (gesture == Gesture::edit) sounds.endDrag();
+    gesture = Gesture::none;
+    marquee = {};
+}
+
+void KeyMap::showMenu(juce::Point<float> p)
+{
+    if (const auto found = soundsUnder(p); !found.empty())
+    {
+        if (!sounds.isSelected(found.front())) sounds.click(found.front(), false, false, sounds.found());
+        update();
+        showSoundMenu(*this, sounds);
+        return;
+    }
     juce::PopupMenu menu;
     menu.setLookAndFeel(&getLookAndFeel());
     menu.addItem(1, "Show all zones");
     menu.addItem(2, "Show the whole keyboard");
+    menu.addItem(3, "Select all sounds", sounds.found().any());
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(), [safe = SafePointer<KeyMap>(this)](int result)
     {
         if (safe == nullptr) return;
         if (result == 1) safe->showAll();
         if (result == 2) safe->setView({ 0.0f, 128.0f });
+        if (result == 3) { safe->sounds.select(safe->sounds.found()); safe->update(); }
     });
 }
 }

@@ -1,5 +1,6 @@
 #include "SoundList.h"
 #include "Names.h"
+#include "SoundMenu.h"
 #include <algorithm>
 #include <cmath>
 
@@ -199,9 +200,17 @@ juce::String SoundList::Rows::getTooltip()
 void SoundList::Rows::mouseDown(const juce::MouseEvent& e)
 {
     hover(e.getPosition());
-    if (!e.mods.isLeftButtonDown() || hovered < 0) return;
+    if (hovered < 0) return;
     const int slot = list.shown[(size_t)hovered];
     auto& sounds = list.sounds;
+    if (e.mods.isPopupMenu())
+    {
+        if (!sounds.isSelected(slot)) sounds.click(slot, false, false, sounds.found());
+        list.update();
+        showSoundMenu(*this, sounds);
+        return;
+    }
+    if (!e.mods.isLeftButtonDown()) return;
     const bool shift = e.mods.isShiftDown();
     if (hoveredPart == Part::mute) { if (shift) sounds.clearMutes(); else sounds.toggleMute(slot); }
     else if (hoveredPart == Part::solo) { if (shift) sounds.clearSolos(); else sounds.toggleSolo(slot); }

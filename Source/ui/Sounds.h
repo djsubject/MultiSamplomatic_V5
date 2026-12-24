@@ -48,6 +48,7 @@ public:
     int focused() const { return focus; } // the sound that single displays show, -1 = none
     void click(int slot, bool toggle, bool range, const SlotSet& visible);
     void select(const SlotSet&);
+    void focusOn(int slot) { if (isSelected(slot)) focus = slot; }
     void prune(); // after undo, a deleted sound or another project
     void step(int direction); // to the next or previous sound
 
@@ -74,14 +75,20 @@ public:
     bool drag(double travel, bool fine = false); // travel since the last call, 1 = the whole range
 
     enum Edge { none = 0, low = 1, high = 2, top = 4, bottom = 8 };
-    void beginZoneDrag(int edges, const SlotSet& targets); // none moves whole zones
-    bool dragZones(int keys, int velocities);              // since the start of the drag
+    void beginZoneDrag(int edges, const SlotSet& targets, bool copy = false); // none moves whole zones
+    bool dragZones(int keys, int velocities); // since the start of the drag; copies appear with the first real movement
     void endDrag();
+    void cancelDrag(); // back to how it was
 
     // Typed or chosen values are the same for every target.
     bool setAll(Value, double value, const SlotSet& targets);
     bool reset(Value v, const SlotSet& targets) { return setAll(v, rangeOf(v).initial, targets); }
     bool arrange(Arrange, const SlotSet& targets);
+
+    bool canDuplicate(const SlotSet& targets) const; // there are 128 slots
+    bool duplicate(const SlotSet& targets);          // selects the copies
+    // Empties the slots. The other sounds stay in theirs, so they go on playing and keep their automation.
+    bool remove(const SlotSet& targets);
 
 private:
     using Flag = std::atomic<bool> Processor::Slot::*;
@@ -106,6 +113,8 @@ private:
     double travelled = 0.0;
     std::vector<Zone> zoneStarts;
     int zoneEdges = none;
+    bool copying = false; // copies are still to be made
+    SlotSet copied;       // what they were made from
     bool dragRecorded = false;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Sounds)
 };

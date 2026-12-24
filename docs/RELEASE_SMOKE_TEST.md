@@ -18,6 +18,7 @@ Final package smoke test pending. Use project copies and retain Alpha 8 as fallb
 - [ ] Switch between the classic and the new window; verify that the project is unchanged and that size and scale are remembered.
 - [ ] In the new window, compare the key map with the classic mapping panel; play the keyboard by dragging, then scroll with the right button, the middle button and the overview, and verify that scrolling plays nothing.
 - [ ] In the new window, select sounds in the list and on the map, and verify that both agree; mute and solo several at once, search by name, and play with Follow keys on and off.
+- [ ] In the new window, move and resize one and several zones, copy with Alt-drag, cancel with Esc, select with a frame, and arrange, duplicate and delete from the right-click menu; verify that one undo reverses each change and that notes of other sounds go on playing during a delete.
 
 - [ ] Verify independent loops, WAV loop import and zero snap.
 - [ ] Verify choke, all RR modes, mute/solo and audition.

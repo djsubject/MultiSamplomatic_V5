@@ -293,7 +293,16 @@ void Sounds::endDrag()
 {
     starts.clear(); zoneStarts.clear();
     travelled = 0.0;
-    dragRecorded = false;
+    dragRecorded = copying = false;
+    copied.reset();
+}
+
+void Sounds::cancelDrag()
+{
+    const auto originals = copied;
+    if (dragRecorded) processor.undo();
+    endDrag();
+    if (originals.any()) select(originals); else prune();
 }
 
 //==============================================================================
@@ -324,10 +333,11 @@ bool Sounds::write(const std::vector<Zone>& zones, bool& recorded)
     return changed;
 }
 
-void Sounds::beginZoneDrag(int edges, const SlotSet& targets)
+void Sounds::beginZoneDrag(int edges, const SlotSet& targets, bool copy)
 {
     endDrag();
     zoneEdges = edges;
+    copying = copy;
     zoneStarts = zonesOf(targets);
 }
 
@@ -345,6 +355,21 @@ bool Sounds::dragZones(int keys, int velocities)
         if (zoneEdges & bottom) { down = juce::jmax(down, 1 - z.bottom);     up = juce::jmin(up, z.top - z.bottom); }
     }
     const int x = juce::jlimit(left, right, keys), y = juce::jlimit(down, up, velocities);
+    if (copying)
+    {
+        if (x == 0 && y == 0) return false; // a copy exactly on top of the original would go unnoticed
+        SlotSet originals;
+        for (const auto& z : zoneStarts) originals.set((size_t)z.slot);
+        const auto starting = zoneStarts;
+        const int edges = zoneEdges;
+        if (!duplicate(originals)) return false;
+        zoneStarts = starting;
+        zoneEdges = edges;
+        size_t next = 0;
+        for (int i = 0; i < Processor::numSlots; ++i) if (selection[(size_t)i]) zoneStarts[next++].slot = i;
+        copied = originals;
+        dragRecorded = true; // the copy and its movement are one undo step
+    }
     auto zones = zoneStarts;
     for (auto& z : zones)
     {
@@ -356,6 +381,43 @@ bool Sounds::dragZones(int keys, int velocities)
         z.root = juce::jlimit(z.low, z.high, z.root);
     }
     return write(zones, dragRecorded);
+}
+
+bool Sounds::canDuplicate(const SlotSet& targets) const
+{
+    const auto used = all();
+    return (targets & used).any() && (targets & used).count() + used.count() <= used.size();
+}
+
+bool Sounds::duplicate(const SlotSet& targets)
+{
+    endDrag();
+    std::vector<int> sources;
+    for (int i = 0; i < Processor::numSlots; ++i) if (targets[(size_t)i] && exists(i)) sources.push_back(i);
+    const auto copies = processor.duplicateSlots(sources);
+    if (copies.empty()) return false;
+    SlotSet wanted;
+    int newFocus = copies.front();
+    for (size_t i = 0; i < copies.size(); ++i)
+    {
+        wanted.set((size_t)copies[i]);
+        if (sources[i] == focus) newFocus = copies[i];
+    }
+    select(wanted);
+    focusOn(newFocus);
+    return true;
+}
+
+bool Sounds::remove(const SlotSet& targets)
+{
+    endDrag();
+    const auto existing = targets & all();
+    if (existing.none()) return false;
+    processor.recordUndoState();
+    for (int i = 0; i < Processor::numSlots; ++i) if (existing[(size_t)i]) processor.clearSample(i);
+    prune();
+    processor.notifyStateChanged();
+    return true;
 }
 
 bool Sounds::arrange(Arrange how, const SlotSet& targets)

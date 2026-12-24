@@ -7,7 +7,7 @@ namespace ui
 namespace
 {
     constexpr float textSize = 13.0f, labelSize = 12.5f;
-    constexpr float knobSize = 44.0f, halfTurn = 0.75f * juce::MathConstants<float>::pi; // from the middle to either end
+    constexpr float halfTurn = 0.75f * juce::MathConstants<float>::pi; // from the middle to either end
 
     bool startsInTheMiddle(Value v) { return v == Value::pan || v == Value::pitch || v == Value::velocity; }
 }
@@ -31,6 +31,8 @@ void SoundValue::update()
 {
     if (sounds.focused() < 0) return;
     Look now;
+    const bool position = isPosition(value); // of files with different lengths: compared as times
+    double lowestTime = 1.0e9, highestTime = 0.0;
     now.value = now.lowest = now.highest = sounds.get(sounds.focused(), value);
     for (int i = 0; i < Processor::numSlots; ++i)
         if (sounds.isSelected(i))
@@ -38,12 +40,15 @@ void SoundValue::update()
             const double x = sounds.get(i, value);
             now.lowest = juce::jmin(now.lowest, x);
             now.highest = juce::jmax(now.highest, x);
+            if (!position) continue;
+            lowestTime = juce::jmin(lowestTime, x * sounds.seconds(i));
+            highestTime = juce::jmax(highestTime, x * sounds.seconds(i));
         }
-    now.mixed = now.highest - now.lowest > 1.0e-6;
-    now.initial = !now.mixed && std::abs(now.value - rangeOf(value).initial) < 1.0e-6;
+    now.mixed = position ? highestTime - lowestTime > 0.00005 : now.highest - now.lowest > 1.0e-6;
+    now.initial = (position ? now.highest - now.lowest < 1.0e-6 : !now.mixed) && std::abs(now.value - rangeOf(value).initial) < 1.0e-6;
     // Of several zones the outer limits say more than the word.
     const bool lower = value == Value::lowKey || value == Value::lowVelocity, upper = value == Value::highKey || value == Value::highVelocity;
-    now.text = lower ? textOf(value, now.lowest) : upper ? textOf(value, now.highest) : now.mixed ? juce::String("Mixed") : textOf(value, now.value);
+    now.text = lower ? textOf(value, now.lowest) : upper ? textOf(value, now.highest) : now.mixed ? juce::String("Mixed") : textOf(sounds, sounds.focused(), value);
     if (now == look) return;
     look = now;
     repaint();
@@ -51,7 +56,9 @@ void SoundValue::update()
 
 int SoundValue::idealWidth() const
 {
-    return (int)std::ceil((label.isEmpty() ? 0.0f : textWidth(label, labelSize) + 2.0f) + textWidth(look.text, textSize)) + 9;
+    // Times change with every step of a drag; the values next to them should not move along.
+    const float text = juce::jmax(textWidth(look.text, textSize), isPosition(value) ? textWidth("888.8 ms", textSize) : 0.0f);
+    return (int)std::ceil((label.isEmpty() ? 0.0f : textWidth(label, labelSize) + 2.0f) + text) + 9;
 }
 
 //==============================================================================
@@ -98,6 +105,7 @@ void SoundValue::move(double travel, bool fine)
 void SoundValue::mouseDown(const juce::MouseEvent& e)
 {
     if (!e.mods.isLeftButtonDown() || typing.isOpen() || sounds.focused() < 0) return;
+    giveKeysToWindow(this);
     if (onMenu) { onMenu(); return; }
     if (e.mods.isCtrlDown())
     {
@@ -149,9 +157,12 @@ void SoundValue::mouseDoubleClick(const juce::MouseEvent& e)
     else if (label.isNotEmpty()) area.removeFromLeft((int)textWidth(label, labelSize) + 2);
     // Meant for the sounds that are selected now, whatever is selected when the text is finished.
     typing.open(*this, area.withSizeKeepingCentre(juce::jmax(area.getWidth(), juce::jmin(getWidth(), 56)), area.getHeight()),
-                look.mixed ? textOf(value, look.value) : look.text, look.mixed, [this, targets = sounds.selected()](const juce::String& text)
+                look.mixed ? textOf(sounds, sounds.focused(), value) : look.text, look.mixed, [this, targets = sounds.selected()](const juce::String& text)
     {
-        if (const auto x = fromText(value, text)) { sounds.setAll(value, *x, targets); changed(); }
+        const auto x = fromText(value, text);
+        if (!x) return;
+        if (isPosition(value)) sounds.setTime(value, *x, targets); else sounds.setAll(value, *x, targets);
+        changed();
     });
 }
 
@@ -184,13 +195,14 @@ void SoundValue::paintKnob(juce::Graphics& g)
 {
     const auto area = getLocalBounds().toFloat();
     if (isMouseOverOrDragging()) { g.setColour(juce::Colours::white.withAlpha(0.04f)); g.fillRoundedRectangle(area, 8.0f); }
+    const float knobSize = area.getHeight() < 80.0f ? 36.0f : 44.0f, radius = knobSize * 18.0f / 44.0f;
     const auto circle = juce::Rectangle<float>(knobSize, knobSize).withCentre({ area.getCentreX(), area.getY() + 2.0f + knobSize / 2 });
     const auto centre = circle.getCentre();
     const auto angle = [this](double v) { return halfTurn * (2.0f * (float)rangeOf(value).toTravel(v) - 1.0f); };
     const auto arc = [&](float from, float to, juce::Colour colour)
     {
         juce::Path p;
-        p.addCentredArc(centre.x, centre.y, 18.0f, 18.0f, 0.0f, from, to, true);
+        p.addCentredArc(centre.x, centre.y, radius, radius, 0.0f, from, to, true);
         g.setColour(colour);
         g.strokePath(p, juce::PathStrokeType(3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     };
@@ -199,9 +211,9 @@ void SoundValue::paintKnob(juce::Graphics& g)
     if (look.mixed) arc(angle(look.lowest), angle(look.highest), colours::accent.withAlpha(0.35f)); // where the others are
     if (std::abs(now - zero) > 0.01f) arc(juce::jmin(zero, now), juce::jmax(zero, now), colours::accent);
     g.setColour(colours::raised);
-    g.fillEllipse(circle.withSizeKeepingCentre(26.0f, 26.0f));
+    g.fillEllipse(circle.withSizeKeepingCentre(1.45f * radius, 1.45f * radius));
     g.setColour(colours::text);
-    g.drawLine({ centre.getPointOnCircumference(5.0f, now), centre.getPointOnCircumference(11.0f, now) }, 2.0f);
+    g.drawLine({ centre.getPointOnCircumference(0.28f * radius, now), centre.getPointOnCircumference(0.61f * radius, now) }, 2.0f);
 
     auto texts = area.withTrimmedTop(knobSize + 1.0f);
     g.setColour(colours::textDim); g.setFont(font(12.0f));

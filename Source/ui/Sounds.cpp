@@ -1,5 +1,6 @@
 #include "Sounds.h"
 #include <cmath>
+#include <optional>
 #include <utility>
 
 namespace ui
@@ -13,6 +14,7 @@ namespace
         { 0, 2, 1 }, { -1, 1, 0 }, { -24, 24, 0 }, { -1, 1, 1 },
         { 0.001, 5, 0.005, Scale::power }, { 0.001, 5, 0.08, Scale::power }, { 0, 1, 0.85 }, { 0.001, 10, 0.12, Scale::power },
         { 20, 20000, 12000, Scale::logarithmic }, { 0.1, 10, 0.707, Scale::logarithmic }, { 0, 100, 0 },
+        { 0, 1, 0 }, { 0, 1, 1 }, { 0, 1, 0 }, { 0, 1, 1 },
         { 0, 24, 24 }, { 1, 64, 64, Scale::linear, true }, { 1, Processor::numOutputs, 1, Scale::linear, true },
         { 0, 16, 0, Scale::linear, true }, { 0, 16, 0, Scale::linear, true },
         { 0, 127, 0, Scale::linear, true }, { 0, 127, 127, Scale::linear, true }, { 0, 127, 60, Scale::linear, true },
@@ -30,6 +32,45 @@ namespace
         if (v == Value::level && std::abs(x - 1.0) < 0.012) return 1.0;
         if (v == Value::pan && std::abs(x) < 0.02) return 0.0;
         return x;
+    }
+
+    constexpr float shortest = 0.0001f; // the smallest part of a file that the engine plays
+
+    // The nearest place where all channels are zero at the same moment, on straight lines between the
+    // samples. A silent channel sets no condition. The classic window finds the same places.
+    std::optional<double> zeroCrossing(const Processor::SampleData& sample, double target, double radius, double low, double high)
+    {
+        const auto& audio = sample.audio;
+        const int n = audio.getNumSamples(), channels = audio.getNumChannels();
+        std::optional<double> found;
+        double best = radius;
+        const auto consider = [&](double position)
+        {
+            const double candidate = (float)(position / n), distance = std::abs(position - target); // stored as float
+            if (candidate < low || candidate > high || distance > best || (found && distance >= best)) return;
+            best = distance;
+            found = candidate;
+        };
+        for (int i = juce::jmax(0, (int)std::floor(target - radius)); i <= juce::jmin(n - 1, (int)std::ceil(target + radius)); ++i)
+        {
+            double root = -1.0;
+            bool valid = true;
+            for (int c = 0; c < channels && valid; ++c)
+            {
+                const double a = audio.getSample(c, i), b = audio.getSample(c, juce::jmin(i + 1, n - 1));
+                if (juce::exactlyEqual(a, 0.0) && juce::exactlyEqual(b, 0.0)) continue;
+                valid = !juce::exactlyEqual(a, b) && !(a > 0.0 && b > 0.0) && !(a < 0.0 && b < 0.0);
+                if (!valid) break;
+                const double t = a / (a - b);
+                valid = root < 0.0 || std::abs(t - root) <= 1.0e-12;
+                root = t;
+            }
+            if (!valid) continue;
+            if (root >= 0.0) { consider(i + root); continue; }
+            const double from = juce::jmax((double)i, low * n), to = juce::jmin((double)juce::jmin(i + 1, n - 1), high * n);
+            if (from <= to) consider(juce::jlimit(from, to, target)); // silence
+        }
+        return found;
     }
 
     struct Loudness { double meanSquare = 0.0, peak = 0.0; };
@@ -177,6 +218,11 @@ double Sounds::get(int slot, Value v) const
             case Value::cutoff:       return s.filterCutoff.load();
             case Value::resonance:    return s.filterResonance.load();
             case Value::crossfade:    return s.loopCrossfadeMs.load();
+            case Value::start:        return s.start.load();
+            case Value::end:          return s.end.load();
+            // As the engine plays it: a loop never reaches past the trimmed part.
+            case Value::loopStart:    return juce::jmax(s.start.load(), juce::jmin(s.end.load(), s.loopStart.load()));
+            case Value::loopEnd:      return juce::jmax(s.start.load(), s.loopStart.load(), juce::jmin(s.end.load(), s.loopEnd.load()));
             case Value::bend:         return s.bendRange.load();
             case Value::voices:       return s.polyphony.load();
             case Value::output:       return s.output.load() + 1;
@@ -193,7 +239,7 @@ double Sounds::get(int slot, Value v) const
     };
     // A damaged project can hold anything; the window and the drags must still get a number.
     const double value = read();
-    return std::isfinite(value) ? limited(value, rangeOf(v)) : rangeOf(v).initial;
+    return std::isfinite(value) ? ui::limited(value, rangeOf(v)) : rangeOf(v).initial;
 }
 
 void Sounds::write(int slot, Value v, double x)
@@ -214,6 +260,10 @@ void Sounds::write(int slot, Value v, double x)
         case Value::sustain:      s.sustain.store((float)x); break;
         case Value::release:      s.release.store((float)x); break;
         case Value::crossfade:    s.loopCrossfadeMs.store((float)x); break;
+        case Value::start:        s.start.store((float)x); break;
+        case Value::end:          s.end.store((float)x); break;
+        case Value::loopStart:    s.loopStart.store((float)x); break;
+        case Value::loopEnd:      s.loopEnd.store((float)x); break;
         case Value::bend:         s.bendRange.store((float)x); break;
         case Value::voices:       s.polyphony.store(n); break;
         case Value::output:       s.output.store(n - 1); break;
@@ -229,14 +279,49 @@ void Sounds::write(int slot, Value v, double x)
     }
 }
 
+bool Sounds::allReversed(const SlotSet& targets) const
+{
+    for (int i = 0; i < Processor::numSlots; ++i) if (targets[(size_t)i] && !processor.getSlot(i).reverse.load()) return false;
+    return targets.any();
+}
+
+double Sounds::seconds(int slot) const
+{
+    if (slot < 0 || slot >= Processor::numSlots) return 0.0;
+    const auto sample = std::atomic_load(&processor.getSlot(slot).sample);
+    return sample && sample->sourceRate > 0.0 ? sample->audio.getNumSamples() / sample->sourceRate : 0.0;
+}
+
+juce::Range<double> Sounds::limits(int slot, Value v) const
+{
+    // In float, like the stored positions and the classic window.
+    const float start = (float)get(slot, Value::start), end = (float)get(slot, Value::end), gap = juce::jmin(shortest, end - start);
+    const auto range = [](float low, float high) { return juce::Range<double>(low, juce::jmax(low, high)); };
+    switch (v)
+    {
+        case Value::start:     return range(0.0f, end - shortest);
+        case Value::end:       { const float low = juce::jmin(1.0f, start + shortest); return range(low, 1.0f); }
+        case Value::loopStart: return range(start, (float)get(slot, Value::loopEnd) - gap);
+        case Value::loopEnd:   { const float low = juce::jmin(end, (float)get(slot, Value::loopStart) + gap); return range(low, end); }
+        default:               return { rangeOf(v).low, rangeOf(v).high };
+    }
+}
+
+double Sounds::limited(int slot, Value v, double x) const
+{
+    return isPosition(v) ? (double)(float)limits(slot, v).clipValue(x) : ui::limited(x, rangeOf(v));
+}
+
 bool Sounds::apply(const std::vector<std::pair<int, double>>& values, Value v, bool& recorded)
 {
     bool changed = false;
     for (const auto& [slot, x] : values)
     {
-        if (!std::isfinite(x) || !exists(slot) || std::abs(limited(x, rangeOf(v)) - get(slot, v)) < 1.0e-6) continue;
+        if (!std::isfinite(x) || !exists(slot)) continue;
+        const double to = limited(slot, v, x), difference = std::abs(to - get(slot, v));
+        if (isPosition(v) ? difference <= 0.0 : difference < 1.0e-6) continue; // one sample of a long file is less
         if (!recorded) { processor.recordUndoState(); recorded = true; }
-        write(slot, v, limited(x, rangeOf(v)));
+        write(slot, v, to);
         changed = true;
     }
     if (changed) processor.notifyStateChanged();
@@ -251,20 +336,80 @@ bool Sounds::setAll(Value v, double x, const SlotSet& targets)
     return apply(values, v, recorded);
 }
 
+bool Sounds::setTime(Value v, double time, const SlotSet& targets)
+{
+    std::vector<std::pair<int, double>> values;
+    for (int i = 0; i < Processor::numSlots; ++i)
+        if (const double length = targets[(size_t)i] ? seconds(i) : 0.0; length > 0.0) values.emplace_back(i, time / length);
+    bool recorded = false;
+    return apply(values, v, recorded);
+}
+
 //==============================================================================
 void Sounds::beginDrag(Value v, const SlotSet& targets, int reference)
 {
     endDrag();
     dragged = v;
     for (int i = 0; i < Processor::numSlots; ++i)
-        if (targets[(size_t)i] && exists(i)) starts.push_back({ i, get(i, v) });
+        if (targets[(size_t)i] && exists(i) && (!isPosition(v) || seconds(i) > 0.0)) starts.push_back({ i, get(i, v) });
     const auto it = std::find_if(starts.begin(), starts.end(), [&](const Start& s) { return s.slot == reference; });
     if (it != starts.end()) std::iter_swap(starts.begin(), it);
+    if (v == Value::loopStart && !starts.empty()) loopLength = get(starts.front().slot, Value::loopEnd) - starts.front().value;
+}
+
+bool Sounds::dragPositions(double travel)
+{
+    const double time = seconds(starts.front().slot); // of the whole travel
+    double lowest = -1.0, highest = 1.0;
+    for (const auto& s : starts)
+    {
+        const double scale = seconds(s.slot) / time;
+        const auto range = limits(s.slot, dragged);
+        lowest = juce::jmin(lowest, (range.getStart() - s.value) * scale);
+        highest = juce::jmax(highest, (range.getEnd() - s.value) * scale);
+    }
+    travelled = juce::jlimit(lowest, highest, travelled + travel);
+    std::vector<std::pair<int, double>> values;
+    for (const auto& s : starts) values.emplace_back(s.slot, s.value + travelled * time / juce::jmax(1.0e-9, seconds(s.slot)));
+    return apply(values, dragged, dragRecorded);
+}
+
+bool Sounds::dragTo(double position, double snapFrames)
+{
+    if (starts.empty() || !isPosition(dragged) || !std::isfinite(position)) return false;
+    const int slot = starts.front().slot;
+    const auto range = limits(slot, dragged);
+    position = range.clipValue(position);
+    if (snapFrames > 0.0)
+    {
+        const auto sample = std::atomic_load(&processor.getSlot(slot).sample);
+        if (!sample || sample->audio.getNumSamples() == 0) return false;
+        const auto crossing = zeroCrossing(*sample, position * sample->audio.getNumSamples(), snapFrames, range.getStart(), range.getEnd());
+        if (!crossing) return false;
+        position = *crossing;
+    }
+    return apply({ { slot, position } }, dragged, dragRecorded);
+}
+
+bool Sounds::dragLoop(double distance)
+{
+    if (starts.empty() || dragged != Value::loopStart || !std::isfinite(distance)) return false;
+    const auto [slot, from] = starts.front();
+    const double first = get(slot, Value::start), last = get(slot, Value::end);
+    const double to = juce::jlimit(first, juce::jmax(first, last - loopLength), from + distance);
+    const float newStart = (float)to, newEnd = (float)juce::jmin(last, to + loopLength);
+    auto& s = processor.getSlot(slot);
+    if (juce::exactlyEqual((double)newStart, get(slot, Value::loopStart))) return false;
+    if (!std::exchange(dragRecorded, true)) processor.recordUndoState();
+    s.loopStart.store(newStart); s.loopEnd.store(newEnd);
+    processor.notifyStateChanged();
+    return true;
 }
 
 bool Sounds::drag(double travel, bool fine)
 {
     if (starts.empty() || !std::isfinite(travel)) return false;
+    if (isPosition(dragged)) return dragPositions(travel);
     const auto& range = rangeOf(dragged);
     const double from = range.toTravel(starts.front().value);
 

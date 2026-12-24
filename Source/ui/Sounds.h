@@ -15,6 +15,7 @@ enum class Value
     pan, pitch,
     velocity,       // -1..1: how much velocity changes the level, below zero harder is quieter
     attack, decay, sustain, release, cutoff, resonance, crossfade,
+    start, end, loopStart, loopEnd, // positions in the file, 0..1, also for a reversed sound
     bend, voices, output, choke, robin, // output counts from 1, group 0 = off
     lowKey, highKey, root, lowVelocity, highVelocity,
     count
@@ -29,6 +30,8 @@ struct ValueRange
     double fromTravel(double travel) const;
 };
 const ValueRange& rangeOf(Value);
+
+inline bool isPosition(Value v) { return v >= Value::start && v <= Value::loopEnd; }
 
 // What a held or released key does to a sound.
 enum class PlayMode { held, oneShot, loop, loopThenTail };
@@ -68,14 +71,24 @@ public:
     void toggleMute(int slot) { toggle(slot, &Processor::Slot::muted); }
     void toggleSolo(int slot) { toggle(slot, &Processor::Slot::soloed); }
     void clearMutes() { clear(&Processor::Slot::muted); }
+    bool allReversed(const SlotSet& targets) const;
+    void setReversed(bool reversed, const SlotSet& targets) { write(targets & all(), &Processor::Slot::reverse, reversed); }
     void clearSolos() { clear(&Processor::Slot::soloed); }
 
     double get(int slot, Value) const;
+    double seconds(int slot) const;              // length of the file, 0 = missing
+    juce::Range<double> limits(int slot, Value) const; // the end stays behind the start, and the loop between them
 
     // Dragging moves every target by the same amount, so differences between sounds survive, and one
     // drag is one undo step. The reference is the sound under the mouse: only it snaps to round values.
     void beginDrag(Value, const SlotSet& targets, int reference);
     bool drag(double travel, bool fine = false); // travel since the last call, 1 = the whole range
+
+    // For positions, the travel is a part of the reference's file, and every sound moves by the same time.
+    // On the waveform a marker of one sound goes to a place in the file, or to a zero crossing of all channels
+    // no further than the given number of frames. Without a crossing there it stays where it is.
+    bool dragTo(double position, double snapFrames);
+    bool dragLoop(double distance); // both ends, since the start of a drag of loopStart
 
     enum Edge { none = 0, low = 1, high = 2, top = 4, bottom = 8, rootKey = 16 }; // the root takes the edges along, never the reverse
     void beginZoneDrag(int edges, const SlotSet& targets, bool copy = false); // none moves whole zones
@@ -85,6 +98,7 @@ public:
 
     // Typed or chosen values are the same for every target.
     bool setAll(Value, double value, const SlotSet& targets);
+    bool setTime(Value position, double seconds, const SlotSet& targets); // typed positions
     bool reset(Value v, const SlotSet& targets) { return setAll(v, rangeOf(v).initial, targets); }
     bool arrange(Arrange, const SlotSet& targets);
 
@@ -115,10 +129,13 @@ private:
     std::array<unsigned int, (size_t)Processor::numSlots> playedBefore {};
     int focus = -1;
 
+    double limited(int slot, Value, double) const;
+    bool dragPositions(double travel);
+
     struct Start { int slot; double value; };
     Value dragged = Value::level;
     std::vector<Start> starts; // the reference comes first
-    double travelled = 0.0;
+    double travelled = 0.0, loopLength = 0.0;
     std::vector<Zone> zoneStarts;
     int zoneEdges = none;
     bool copying = false; // copies are still to be made

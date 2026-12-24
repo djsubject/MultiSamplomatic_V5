@@ -56,7 +56,9 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ui/Theme.cpp
     Source/ui/Theme.h
     Source/ui/Values.cpp
-    Source/ui/Values.h)
+    Source/ui/Values.h
+    Source/ui/Waveform.cpp
+    Source/ui/Waveform.h)
 
 juce_add_binary_data(MultiSamplomaticFonts
     HEADER_NAME UiFonts.h

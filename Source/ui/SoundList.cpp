@@ -42,6 +42,7 @@ SoundList::SoundList(Processor& p, Sounds& s) : processor(p), sounds(s)
     viewport.setScrollBarThickness(scrollBarWidth);
     viewport.setSingleStepSizes(Rows::rowHeight, Rows::rowHeight);
     viewport.setWantsKeyboardFocus(false); // the arrows select, see MainView
+    rows.setMouseClickGrabsKeyboardFocus(false); // it would go to the search
     addAndMakeVisible(search);
     addChildComponent(clearSearch);
     addAndMakeVisible(viewport);
@@ -109,7 +110,8 @@ void SoundList::update()
         }
         now[(size_t)i] = { sample.get(), s.lowKey.load(), s.highKey.load(), sounds.isSelected(i), sample->audio.getNumSamples() == 0,
                            s.muted.load(), s.soloed.load(), s.muted.load(), processor.activeSlotVoices[(size_t)i].load(),
-                           valueShown && sounds.isSelected(i) ? sounds.get(i, *valueShown) : 0.0 };
+                           valueShown && sounds.isSelected(i) ? sounds.get(i, *valueShown) : 0.0,
+                           valueShown && isPosition(*valueShown) ? sounds.seconds(i) : 1.0 };
         soloed = soloed || s.soloed.load();
         ++count;
         if (onlySelected) { if (sounds.isSelected(i)) nowShown.push_back(i); }
@@ -189,7 +191,7 @@ void SoundList::paint(juce::Graphics& g)
 void SoundList::paintValue(juce::Graphics& g, juce::Rectangle<int> row, const Look& l) const
 {
     const auto v = *valueShown;
-    const auto text = textOf(v, l.value);
+    const auto text = textOf(v, l.value, l.seconds);
     // Choices such as an output are not more or less, so they get no bar.
     if (v != Value::output && v != Value::choke && v != Value::robin)
     {
@@ -245,6 +247,7 @@ juce::String SoundList::Rows::getTooltip()
 
 void SoundList::Rows::mouseDown(const juce::MouseEvent& e)
 {
+    giveKeysToWindow(this);
     hover(e.getPosition());
     if (hovered < 0) return;
     const int slot = list.shown[(size_t)hovered];
@@ -284,7 +287,7 @@ void SoundList::Rows::paint(juce::Graphics& g)
         const bool showsValue = list.valueShown && l.selected;
         if (showsValue) list.paintValue(g, area, l);
         area = area.withTrimmedLeft(24).withTrimmedRight(6);
-        if (showsValue) area.removeFromRight((int)std::ceil(textWidth(textOf(*list.valueShown, l.value), keySize)) + 2);
+        if (showsValue) area.removeFromRight((int)std::ceil(textWidth(textOf(*list.valueShown, l.value, l.seconds), keySize)) + 2);
         else if (over || l.muted || l.soloed)
         {
             for (const auto part : { Part::mute, Part::solo })

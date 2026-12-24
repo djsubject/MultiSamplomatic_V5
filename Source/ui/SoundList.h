@@ -24,7 +24,7 @@ private:
         const void* sample = nullptr;
         int low = 0, high = 0;
         bool selected = false, missing = false, muted = false, soloed = false, quiet = false, sounding = false;
-        double value = 0.0; // the one being shown
+        double value = 0.0, seconds = 1.0; // the one being shown, and the length of the file if it needs that
         bool operator==(const Look&) const = default;
     };
     struct Name { std::weak_ptr<const Processor::SampleData> sample; juce::String text, searched; };

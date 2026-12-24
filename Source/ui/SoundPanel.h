@@ -1,5 +1,6 @@
 #pragma once
 #include "SoundValue.h"
+#include "Waveform.h"
 
 namespace ui
 {
@@ -10,10 +11,12 @@ public:
     SoundPanel(Processor&, Sounds&);
     ~SoundPanel() override { listen(false); }
     std::function<void()> onChange;
-    std::function<void()> onFold;  // the height has changed
+    std::function<void()> onFold;  // the height has changed, or the waveform wants the whole page
 
     void update(); // call regularly
-    int idealHeight() const { return folded ? headerHeight : headerHeight + bodyHeight + footerHeight; }
+    int idealHeight(int windowHeight); // less in a low window
+    bool isEnlarged() const { return enlarged; } // instead of the map and the list
+    void setEnlarged(bool);
     bool isTyping() const;
     bool cancelGesture(); // Esc
 
@@ -31,14 +34,15 @@ private:
     template <typename F> void forEachValue(F&&);
     template <typename F> void forEachValue(F&&) const;
 
-    static constexpr int headerHeight = 44, bodyHeight = 92, footerHeight = 38;
+    static constexpr int headerHeight = 44, footerHeight = 40;
+    int bodyHeight() const { return low ? 142 : 172; }
 
     Processor& processor;
     Sounds& sounds;
-    bool folded = false, empty = true, missing = false;
+    bool folded = false, enlarged = false, low = false, empty = true, missing = false, looping = false;
     int listening = -1;
-    juce::String name, number;
-    juce::Rectangle<int> nameArea, numberArea, noteArea, modesArea;
+    juce::String name, number, waveName;
+    juce::Rectangle<int> nameArea, numberArea, waveNameArea, noteArea, modesArea;
 
     FlatButton play { "Listen", FlatButton::Style::round, FlatButton::Icon::play };
     FlatButton mute { "M" }, solo { "S" };
@@ -49,6 +53,9 @@ private:
 
     SoundValue lowKey, highKey, root, lowVelocity, highVelocity;
     SoundValue level, pan, pitch, velocity;
+    Waveform waveform;
+    FlatButton reverse { "Reverse" }, snap { "Snap to zero" }, enlarge { "Enlarge the waveform", FlatButton::Style::plain, FlatButton::Icon::enlarge };
+    SoundValue start, end, loopStart, loopEnd, crossfade;
     SoundValue output, choke, robin, voices, bend;
 
     std::optional<Value> shownValue;

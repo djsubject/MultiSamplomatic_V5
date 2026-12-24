@@ -21,6 +21,18 @@ namespace
         return text.getDoubleValue();
     }
 
+    juce::String timeText(double seconds)
+    {
+        return seconds < 0.99995 ? juce::String(1000.0 * seconds, 1) + " ms" : juce::String(seconds, 3) + " s";
+    }
+
+    std::optional<double> time(const juce::String& typed) // a large number without a unit means milliseconds
+    {
+        const auto n = number(typed);
+        const bool ms = typed.containsIgnoreCase("ms") || (n && !typed.containsIgnoreCase("s") && *n >= 10.0);
+        return n ? std::optional(ms ? *n / 1000.0 : *n) : n;
+    }
+
     std::optional<double> note(const juce::String& typed) // "C3", "f#2", "Bb1" or a MIDI number
     {
         const auto text = typed.trim().toLowerCase();
@@ -51,6 +63,10 @@ juce::String nameOf(Value v)
         case Value::cutoff:       return "Cutoff";
         case Value::resonance:    return "Resonance";
         case Value::crossfade:    return "Loop crossfade";
+        case Value::start:        return "Start";
+        case Value::end:          return "End";
+        case Value::loopStart:    return "Loop start";
+        case Value::loopEnd:      return "Loop end";
         case Value::bend:         return "Pitch bend range";
         case Value::voices:       return "Voices";
         case Value::output:       return "Output";
@@ -66,7 +82,9 @@ juce::String nameOf(Value v)
     return {};
 }
 
-juce::String textOf(Value v, double x)
+juce::String textOf(const Sounds& sounds, int slot, Value v) { return textOf(v, sounds.get(slot, v), isPosition(v) ? sounds.seconds(slot) : 1.0); }
+
+juce::String textOf(Value v, double x, double seconds)
 {
     const auto whole = juce::String(juce::roundToInt(x));
     switch (v)
@@ -82,11 +100,16 @@ juce::String textOf(Value v, double x)
         case Value::lowKey:
         case Value::highKey:
         case Value::root:    return noteName(juce::roundToInt(x));
+        case Value::crossfade: return juce::String(x, x < 9.95 ? 1 : 0) + " ms";
+        case Value::start:
+        case Value::end:
+        case Value::loopStart:
+        case Value::loopEnd: return seconds > 0.0 ? timeText(x * seconds) : juce::String::charToString(0x2013);
         case Value::voices:
         case Value::output:
         case Value::lowVelocity:
         case Value::highVelocity: return whole;
-        case Value::attack: case Value::decay: case Value::release: case Value::cutoff: case Value::resonance: case Value::crossfade: case Value::count: break;
+        case Value::attack: case Value::decay: case Value::release: case Value::cutoff: case Value::resonance: case Value::count: break;
     }
     return juce::String(x, 2);
 }
@@ -104,6 +127,10 @@ std::optional<double> fromText(Value v, const juce::String& typed)
             return n ? std::optional((typed.containsAnyOf("lL") ? -std::abs(*n) : *n) / 100.0) : n;
         case Value::velocity:
         case Value::sustain: return n ? std::optional(*n / 100.0) : n;
+        case Value::start:
+        case Value::end:
+        case Value::loopStart:
+        case Value::loopEnd: return time(typed);
         case Value::bend:
         case Value::choke:
         case Value::robin:   return typed.trim().equalsIgnoreCase("off") ? 0.0 : n;

@@ -128,12 +128,12 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
 void MainView::showPage(Page p)
 {
     page = p;
+    panel.setEnlarged(false);
     mapButton.setToggleState(p == Page::map, juce::dontSendNotification);
     mixerButton.setToggleState(p == Page::mixer, juce::dontSendNotification);
     liveButton.setToggleState(p == Page::live, juce::dontSendNotification);
     placeholder.setPage(p);
     placeholder.setVisible(p != Page::map);
-    keyMap.setVisible(p == Page::map);
     panel.setVisible(p == Page::map);
     resized();
 }
@@ -154,7 +154,7 @@ bool MainView::keyPressed(const juce::KeyPress& key)
         return true;
     }
     if (key == juce::KeyPress::escapeKey) return keyMap.cancelGesture() || panel.cancelGesture();
-    if (key == juce::KeyPress::deleteKey && page == Page::map) { sounds.remove(sounds.selected()); refresh(); return true; }
+    if (key == juce::KeyPress::deleteKey && keyMap.isVisible()) { sounds.remove(sounds.selected()); refresh(); return true; }
     if (page == Page::live) return false;
     const bool commandOnly = mods.isCtrlDown() && !mods.isAltDown() && !mods.isShiftDown();
     if (commandOnly && (key.getKeyCode() == 'A' || key.getKeyCode() == 'a')) { sounds.select(sounds.found()); refresh(); return true; }
@@ -186,7 +186,7 @@ void MainView::refresh()
     sounds.prune();
     if (page == Page::map) { panel.update(); showValueInList(); }
     if (soundList.isVisible()) soundList.update(); // first, because its search dims zones on the map
-    if (page == Page::map) keyMap.update();
+    if (keyMap.isVisible()) keyMap.update();
     if (processor.getPitchMode() != shownPitchMode || processor.getActivePitchMode() != shownActivePitchMode)
     {
         shownPitchMode = processor.getPitchMode();
@@ -202,6 +202,7 @@ void MainView::refresh()
 // In a window without a list it appears next to the map only while something is being changed.
 void MainView::showValueInList()
 {
+    if (panel.isEnlarged()) { soundList.showValue({}, false); return; }
     const bool hasList = getWidth() >= narrowWindow;
     const auto value = panel.valueInUse(hasList);
     soundList.showValue(value, !hasList && value.has_value());
@@ -245,10 +246,12 @@ void MainView::resized()
     auto top = area.removeFromTop(topHeight).reduced(12, 0);
     auto bottom = area.removeFromBottom(bottomHeight).withTrimmedTop(1);
     placeholder.setBounds(area);
-    soundList.setVisible(page == Page::map && getWidth() >= narrowWindow);
+    keyMap.setVisible(page == Page::map && !panel.isEnlarged());
+    soundList.setVisible(keyMap.isVisible() && getWidth() >= narrowWindow);
     if (soundList.isVisible()) soundList.setBounds(area.removeFromLeft(getWidth() < mediumWindow ? 190 : 232));
-    panel.setBounds(area.removeFromBottom(panel.idealHeight()));
-    keyMap.setBounds(area);
+    const int panelHeight = panel.idealHeight(getHeight());
+    panel.setBounds(panel.isEnlarged() ? area : area.removeFromBottom(panelHeight));
+    if (keyMap.isVisible()) keyMap.setBounds(area);
 
     const auto place = [](juce::Rectangle<int>& row, juce::Component& c, int width, int height, bool fromRight = false)
     {

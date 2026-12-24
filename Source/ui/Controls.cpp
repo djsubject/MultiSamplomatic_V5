@@ -29,6 +29,15 @@ namespace
     {
         juce::Path p; p.startNewSubPath(5, 5); p.lineTo(11, 11); p.startNewSubPath(11, 5); p.lineTo(5, 11); return p;
     }
+    juce::Path resizePath(bool larger) // two arrows, away from or towards the middle
+    {
+        juce::Path p;
+        if (larger) { p.startNewSubPath(9, 3); p.lineTo(13, 3); p.lineTo(13, 7); p.startNewSubPath(7, 13); p.lineTo(3, 13); p.lineTo(3, 9); }
+        else        { p.startNewSubPath(9, 3); p.lineTo(9, 7); p.lineTo(13, 7); p.startNewSubPath(7, 13); p.lineTo(7, 9); p.lineTo(3, 9); }
+        p.startNewSubPath(13, 3); p.lineTo(9, 7);
+        p.startNewSubPath(3, 13); p.lineTo(7, 9);
+        return p;
+    }
     juce::Path playPath()
     {
         juce::Path p; p.addTriangle(5.5f, 3.0f, 13.0f, 8.0f, 5.5f, 13.0f); return p;
@@ -82,7 +91,7 @@ void FlatButton::paintButton(juce::Graphics& g, bool over, bool down)
     {
         const juce::Point<float> corner { (area.getWidth() - iconSize) / 2, (area.getHeight() - iconSize) / 2 };
         if (icon == Icon::play) { g.fillPath(playPath(), juce::AffineTransform::translation(corner)); return; }
-        auto path = icon == Icon::foldDown || icon == Icon::foldUp ? arrowPath() : icon == Icon::minus || icon == Icon::plus ? plusPath(icon == Icon::plus) : icon == Icon::close ? closePath() : undoPath();
+        auto path = icon == Icon::foldDown || icon == Icon::foldUp ? arrowPath() : icon == Icon::minus || icon == Icon::plus ? plusPath(icon == Icon::plus) : icon == Icon::close ? closePath() : icon == Icon::enlarge || icon == Icon::reduce ? resizePath(icon == Icon::enlarge) : undoPath();
         if (icon == Icon::redo) path.applyTransform(juce::AffineTransform::scale(-1.0f, 1.0f).translated(iconSize, 0.0f));
         if (icon == Icon::foldUp) path.applyTransform(juce::AffineTransform::verticalFlip(iconSize));
         strokeIcon(g, path, corner);
@@ -208,11 +217,15 @@ void TypedText::close(bool accept, bool byReturn)
     const auto text = old->getText();
     old->setVisible(false);
     juce::MessageManager::callAsync([old] {});
-    // Keys go back to the window, not to the first button next to the value.
     auto* parent = old->getParentComponent() != nullptr ? old->getParentComponent()->getParentComponent() : nullptr;
-    while (parent != nullptr && !parent->getWantsKeyboardFocus()) parent = parent->getParentComponent();
     const auto report = std::exchange(accepted, nullptr);
     if (accept && report && (text != before || (unchangedToo && byReturn))) report(text);
-    if (parent != nullptr) parent->grabKeyboardFocus();
+    giveKeysToWindow(parent);
+}
+
+void giveKeysToWindow(juce::Component* c)
+{
+    while (c != nullptr && !c->getWantsKeyboardFocus()) c = c->getParentComponent();
+    if (c != nullptr) c->grabKeyboardFocus();
 }
 }

@@ -6,7 +6,7 @@ namespace ui
 {
 namespace
 {
-    constexpr int margin = 16, knobWidth = 84;
+    constexpr int margin = 16;
     constexpr juce::uint32 pointingDelay = 250, stayAfterPointing = 200, stayAfterChange = 900; // ms
     constexpr float nameSize = 16.0f;
     const char* const foldedKey = "newPanelFolded";
@@ -16,7 +16,8 @@ namespace
 
 template <typename F> void SoundPanel::forEachValue(F&& f)
 {
-    for (auto* v : { &lowKey, &highKey, &root, &lowVelocity, &highVelocity, &level, &pan, &pitch, &velocity, &output, &choke, &robin, &voices, &bend }) f(*v);
+    for (auto* v : { &lowKey, &highKey, &root, &lowVelocity, &highVelocity, &level, &pan, &pitch, &velocity,
+                     &start, &end, &loopStart, &loopEnd, &crossfade, &output, &choke, &robin, &voices, &bend }) f(*v);
 }
 template <typename F> void SoundPanel::forEachValue(F&& f) const { const_cast<SoundPanel*>(this)->forEachValue([&](const SoundValue& v) { f(v); }); }
 
@@ -26,6 +27,10 @@ SoundPanel::SoundPanel(Processor& p, Sounds& s) : processor(p), sounds(s),
     lowVelocity(s, Value::lowVelocity, SoundValue::Style::text, "Velocity"), highVelocity(s, Value::highVelocity, SoundValue::Style::text, juce::String::charToString(0x2013)),
     level(s, Value::level, SoundValue::Style::knob, "Level"), pan(s, Value::pan, SoundValue::Style::knob, "Pan"),
     pitch(s, Value::pitch, SoundValue::Style::knob, "Pitch"), velocity(s, Value::velocity, SoundValue::Style::knob, "Velocity"),
+    waveform(p, s),
+    start(s, Value::start, SoundValue::Style::text, "Start"), end(s, Value::end, SoundValue::Style::text, "End"),
+    loopStart(s, Value::loopStart, SoundValue::Style::text, "Loop"), loopEnd(s, Value::loopEnd, SoundValue::Style::text, juce::String::charToString(0x2013)),
+    crossfade(s, Value::crossfade, SoundValue::Style::text, "Crossfade"),
     output(s, Value::output, SoundValue::Style::text, "Output"), choke(s, Value::choke, SoundValue::Style::text, "Choke"),
     robin(s, Value::robin, SoundValue::Style::text, "Robin"), voices(s, Value::voices, SoundValue::Style::text, "Voices"),
     bend(s, Value::bend, SoundValue::Style::text, "Bend")
@@ -43,6 +48,13 @@ SoundPanel::SoundPanel(Processor& p, Sounds& s) : processor(p), sounds(s),
     root.setTooltip("The key that plays the original pitch. Double-click to type a note or a number");
     lowVelocity.setTooltip("Lowest velocity that plays this sound");
     highVelocity.setTooltip("Highest velocity that plays this sound");
+    start.setTooltip("Start of the used part of the file" + how);
+    end.setTooltip("End of the used part of the file" + how);
+    loopStart.setTooltip("Start of the loop" + how);
+    loopEnd.setTooltip("End of the loop" + how);
+    crossfade.setTooltip("Smooths the jump of the loop, over at most half of its length" + how);
+    reverse.setTooltip("Plays the sound backwards");
+    snap.setTooltip("Markers dragged on the waveform stop only where all channels cross zero, which avoids clicks");
     output.setTooltip("Stereo output of the plug-in");
     choke.setTooltip("Sounds in the same choke group cut each other off");
     robin.setTooltip("Sounds in the same round robin group take turns");
@@ -71,6 +83,13 @@ SoundPanel::SoundPanel(Processor& p, Sounds& s) : processor(p), sounds(s),
     play.onStateChange = [this] { listen(play.isDown()); };
     mute.onClick = [this] { if (juce::ModifierKeys::currentModifiers.isShiftDown()) sounds.clearMutes(); else sounds.toggleMute(sounds.focused()); if (onChange) onChange(); };
     solo.onClick = [this] { if (juce::ModifierKeys::currentModifiers.isShiftDown()) sounds.clearSolos(); else sounds.toggleSolo(sounds.focused()); if (onChange) onChange(); };
+    waveform.onChange = [this] { if (onChange) onChange(); };
+    addChildComponent(waveform);
+    for (auto* b : { &reverse, &snap, &enlarge }) addChildComponent(b);
+    reverse.onClick = [this] { sounds.setReversed(!sounds.allReversed(sounds.selected()), sounds.selected()); if (onChange) onChange(); };
+    snap.onClick = [this] { processor.waveformSnapZero.store(!processor.waveformSnapZero.load()); processor.notifyStateChanged(); if (onChange) onChange(); };
+    enlarge.onClick = [this] { setEnlarged(!enlarged); };
+    setEnlarged(false);
     fold.onClick = [this] { setFolded(!folded); };
     for (size_t i = 0; i < modes.size(); ++i)
     {
@@ -80,6 +99,22 @@ SoundPanel::SoundPanel(Processor& p, Sounds& s) : processor(p), sounds(s),
     }
     fold.setVisible(true);
     fold.setIcon(folded ? FlatButton::Icon::foldUp : FlatButton::Icon::foldDown);
+}
+
+int SoundPanel::idealHeight(int windowHeight)
+{
+    if (std::exchange(low, windowHeight < 600) != (windowHeight < 600)) resized();
+    return folded ? headerHeight : headerHeight + bodyHeight() + footerHeight;
+}
+
+void SoundPanel::setEnlarged(bool e)
+{
+    enlarge.setIcon(e ? FlatButton::Icon::reduce : FlatButton::Icon::enlarge);
+    enlarge.setTooltip(e ? "Back to the map (Esc)" : "Enlarge the waveform for precise trimming (Esc to return)");
+    enlarge.setTitle(e ? "Back to the map" : "Enlarge the waveform");
+    if (std::exchange(enlarged, e) == e) return;
+    resized();
+    if (onFold) onFold();
 }
 
 void SoundPanel::setFolded(bool f)
@@ -102,7 +137,13 @@ void SoundPanel::listen(bool down)
 
 bool SoundPanel::isTyping() const { bool typing = false; forEachValue([&](const SoundValue& v) { typing = typing || v.isTyping(); }); return typing; }
 
-bool SoundPanel::cancelGesture() { bool done = false; forEachValue([&](SoundValue& v) { done = v.cancel() || done; }); return done; }
+bool SoundPanel::cancelGesture()
+{
+    bool done = waveform.cancel();
+    forEachValue([&](SoundValue& v) { done = v.cancel() || done; });
+    if (!done && enlarged) { setEnlarged(false); return true; }
+    return done;
+}
 
 std::optional<Value> SoundPanel::valueInUse(bool pointingCounts)
 {
@@ -167,7 +208,8 @@ void SoundPanel::update()
     const int focus = sounds.focused();
     const bool nowEmpty = focus < 0;
     juce::String nowName, nowNumber;
-    bool nowMissing = false;
+    bool nowMissing = false, nowLooping = false;
+    juce::String nowWaveName;
     if (!nowEmpty)
     {
         const auto sample = std::atomic_load(&processor.getSlot(focus).sample);
@@ -176,9 +218,13 @@ void SoundPanel::update()
         nowName = one && sample ? juce::File(sample->path).getFileNameWithoutExtension() + (nowMissing ? " (file missing)" : "")
                                 : juce::String((int)selected.count()) + " sounds";
         nowNumber = one ? "Slot " + juce::String(focus + 1) : juce::String();
+        if (!one && sample) nowWaveName = juce::File(sample->path).getFileNameWithoutExtension(); // the waveform shows one of them
         play.setEnabled(!processor.isSampleMissing(focus));
         bool allMuted = true, allSoloed = true, sameMode = true;
         const auto mode = sounds.playMode(focus);
+        nowLooping = mode == PlayMode::loop || mode == PlayMode::loopThenTail;
+        reverse.setToggleState(sounds.allReversed(selected), juce::dontSendNotification);
+        snap.setToggleState(processor.waveformSnapZero.load(), juce::dontSendNotification);
         for (int i = 0; i < Processor::numSlots; ++i)
         {
             if (!selected[(size_t)i]) continue;
@@ -191,20 +237,23 @@ void SoundPanel::update()
         for (size_t i = 0; i < modes.size(); ++i) modes[i]->setToggleState(sameMode && (size_t)mode == i, juce::dontSendNotification);
     }
     if (listening >= 0 && listening != focus) listen(false);
+    if (nowEmpty && enlarged) setEnlarged(false);
+    if (waveform.isVisible()) waveform.update();
 
     unsigned int width = 0;
     forEachValue([&](SoundValue& v) { v.update(); width = width * 31u + (unsigned int)v.idealWidth(); });
-    const bool changed = nowName != name || nowNumber != number || nowEmpty != empty || nowMissing != missing;
+    const bool changed = nowName != name || nowNumber != number || nowEmpty != empty || nowMissing != missing || nowLooping != looping || nowWaveName != waveName;
     if (!changed && width == contentWidth) return;
-    name = nowName; number = nowNumber; empty = nowEmpty; missing = nowMissing; contentWidth = width;
+    name = nowName; number = nowNumber; empty = nowEmpty; missing = nowMissing; looping = nowLooping; waveName = nowWaveName; contentWidth = width;
     resized();
+    if (waveform.isVisible()) waveform.update();
     if (changed) repaint();
 }
 
 void SoundPanel::resized()
 {
     auto area = getLocalBounds().withTrimmedTop(1).reduced(margin, 0);
-    const bool wide = area.getWidth() >= 620;
+    const bool wide = area.getWidth() >= 620, open = !folded || enlarged;
     const auto show = [](juce::Component& c, bool visible) { c.setVisible(visible); };
     const auto place = [](juce::Rectangle<int>& row, juce::Component& c, int width, int height, bool fromRight = false)
     {
@@ -213,8 +262,11 @@ void SoundPanel::resized()
 
     for (juce::Component* c : std::initializer_list<juce::Component*> { &play, &mute, &solo, &lowKey, &highKey, &root }) show(*c, !empty);
     for (auto* v : { &lowVelocity, &highVelocity }) show(*v, !empty && wide);
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &level, &pan, &pitch, &velocity, &output, &choke, &robin, &voices, &bend }) show(*c, !empty && !folded);
-    for (auto* b : modes) show(*b, !empty && !folded);
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &output, &choke, &robin, &voices, &bend, &waveform, &reverse, &snap, &enlarge, &start, &end }) show(*c, !empty && open);
+    for (auto* v : { &level, &pan, &pitch, &velocity }) show(*v, !empty && open);
+    for (auto* v : { &loopStart, &loopEnd, &crossfade }) show(*v, !empty && open && looping);
+    for (auto* b : modes) show(*b, !empty && open);
+    show(fold, !enlarged);
 
     auto top = area.removeFromTop(headerHeight - 1);
     place(top, fold, 28, 28, true);
@@ -239,11 +291,53 @@ void SoundPanel::resized()
     place(top, mute, 22, 20);
     top.removeFromLeft(2);
     place(top, solo, 22, 20);
-    if (folded) return;
+    if (!open) return;
 
-    auto body = area.removeFromTop(bodyHeight);
-    for (auto* v : { &level, &pan, &pitch, &velocity }) place(body, *v, knobWidth, 84);
-    noteArea = body.withTrimmedLeft(24);
+    auto body = area.removeFromTop(enlarged ? juce::jmax(bodyHeight(), area.getHeight() - footerHeight) : bodyHeight());
+    if (enlarged)
+    {
+        auto knobs = body.removeFromBottom(low ? 72 : 92).withTrimmedTop(4);
+        for (auto* v : { &level, &pan, &pitch, &velocity }) v->setBounds(knobs.removeFromLeft(84).withTrimmedBottom(4));
+    }
+    else
+    {
+        const bool roomy = body.getWidth() >= 800;
+        auto knobs = body.removeFromLeft(roomy ? 168 : 150);
+        body.removeFromLeft(roomy ? 24 : 16);
+        const int height = low ? 68 : 84;
+        auto upper = knobs.removeFromTop(height), lower = knobs.removeFromBottom(height + 2).withTrimmedBottom(2);
+        const int width = (knobs.getWidth() - 10) / 2;
+        level.setBounds(upper.removeFromLeft(width)); pan.setBounds(upper.removeFromRight(width));
+        pitch.setBounds(lower.removeFromLeft(width)); velocity.setBounds(lower.removeFromRight(width));
+    }
+    auto header = body.removeFromTop(low ? 26 : 28);
+    place(header, enlarge, 28, 24, true);
+    header.removeFromRight(4);
+    place(header, snap, snap.idealWidth(), 24, true);
+    header.removeFromRight(4);
+    place(header, reverse, reverse.idealWidth(), 24, true);
+    header.removeFromRight(12);
+    header.removeFromLeft((int)std::ceil(textWidth("Sample", 13.0f, true)) + 8);
+    waveNameArea = header.removeFromLeft(juce::jmin(header.getWidth(), waveName.isEmpty() ? 0 : (int)std::ceil(textWidth(waveName, 13.0f)) + 14));
+    noteArea = header;
+    auto values = body.removeFromBottom(low ? 24 : 26).withTrimmedTop(2);
+    waveform.setBounds(body);
+    values.setX(values.getX() - 2);
+    const auto valuesWidth = [&]
+    {
+        int w = 3;
+        for (auto* v : { &start, &end, &loopStart, &loopEnd, &crossfade }) if (v->isVisible()) w += v->idealWidth();
+        return w;
+    };
+    crossfade.setLabel("Crossfade");
+    if (valuesWidth() + 3 * 10 > values.getWidth()) crossfade.setLabel("Fade");
+    const int valueGap = juce::jlimit(2, 10, (values.getWidth() - valuesWidth()) / 3);
+    for (auto* v : { &start, &end, &loopStart, &loopEnd, &crossfade })
+    {
+        if (!v->isVisible()) continue;
+        place(values, *v, juce::jmin(values.getWidth(), v->idealWidth()), 22);
+        values.removeFromLeft(v == &loopStart ? 3 : valueGap);
+    }
 
     // Full words where there is room for them.
     auto bottom = area.removeFromTop(footerHeight);
@@ -280,9 +374,13 @@ void SoundPanel::paint(juce::Graphics& g)
     g.drawText(shortened(name, (float)nameArea.getWidth(), nameSize, true), nameArea, juce::Justification::centredLeft, false);
     g.setColour(colours::textDim); g.setFont(font(13.0f));
     g.drawText(number, numberArea, juce::Justification::centredLeft, false);
-    if (folded) return;
-    if (noteArea.getWidth() > 300)
-        g.drawFittedText("The waveform, envelope and filter are still in the classic window (Size > Classic window).", noteArea.withSizeKeepingCentre(noteArea.getWidth(), 40), juce::Justification::centredLeft, 2, 1.0f);
+    if (folded && !enlarged) return;
+    const juce::String note = "Envelope and filter: Size > Classic window";
+    if (noteArea.getWidth() > textWidth(note, 12.0f)) { g.setFont(font(12.0f)); g.drawText(note, noteArea, juce::Justification::centredRight, false); }
+    g.setFont(font(13.0f));
+    g.drawText(shortened(waveName, (float)waveNameArea.getWidth(), 13.0f), waveNameArea, juce::Justification::centredLeft, false);
+    g.setColour(colours::text); g.setFont(font(13.0f, true));
+    g.drawText("Sample", waveNameArea.withX(waveform.getX()).withWidth(80), juce::Justification::centredLeft, false);
     g.setColour(colours::line);
     g.fillRect(margin, modesArea.getY() - 5, getWidth() - 2 * margin, 1);
     g.setColour(colours::well);

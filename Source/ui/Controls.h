@@ -7,7 +7,7 @@ class FlatButton final : public juce::Button
 {
 public:
     enum class Style { plain, solid, segment, round };
-    enum class Icon { none, undo, redo, minus, plus, close, play, foldDown, foldUp };
+    enum class Icon { none, undo, redo, minus, plus, close, play, foldDown, foldUp, enlarge, reduce };
     explicit FlatButton(const juce::String& name, Style = Style::plain, Icon = Icon::none);
     void setTextColour(juce::Colour colour) { textColour = colour; repaint(); }
     void setIcon(Icon i) { if (std::exchange(icon, i) != i) repaint(); }
@@ -25,6 +25,9 @@ private:
     juce::Colour textColour = colours::textSoft;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FlatButton)
 };
+
+// After a click, keys such as Delete and Esc go to the window, not to a text field or the first button nearby.
+void giveKeysToWindow(juce::Component* from);
 
 // A text field over a value while it is being typed.
 class TypedText final : private juce::TextEditor::Listener

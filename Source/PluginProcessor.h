@@ -34,6 +34,9 @@ public:
 
     struct Slot
     {
+        // Replaced only through setSlotSample() or under the callback lock, so the audio thread can
+        // read it directly. Other threads use std::atomic_load, which takes a process-wide lock in
+        // MSVC's library and must therefore never be used while rendering.
         std::shared_ptr<const SampleData> sample;
         std::atomic<bool> reverse { false };
         std::atomic<bool> oneShot { false };
@@ -192,6 +195,7 @@ private:
         double baseIncrement = 1.0;
         int midiChannel = 1;
         int triggeredNote = -1;
+        bool keyReleased = false;
         bool keyboardVoice = false;
         bool auditionVoice = false;
         float cachedCutoff = -1.0f, cachedResonance = -1.0f;
@@ -299,6 +303,13 @@ private:
     std::array<std::bitset<numSlots>, 17> rrPlayed {};
     std::mt19937 rrRandom { std::random_device{}() };
     void resetRRHistory();
+    static constexpr int maxChunk = 64;
+    void setSlotSample(int index, std::shared_ptr<const SampleData> sample);
+    void handleMidiEvent(const juce::MidiMessageMetadata& event, bool& cancelAudition);
+    void renderChunk(juce::AudioBuffer<float>& buffer, int firstFrame, int numFrames);
+    void updateVoiceFilter(Voice& voice, int filterType, float targetCutoff, float targetQ);
+    static PlaybackRegion playbackRegion(const Voice& voice, const Slot& slot, const SampleData& sample);
+    void releaseVoice(Voice& voice);
     int lastKeyboardRequest = 0;
     void chokeVoices(unsigned int groups);
     std::array<bool, numSlots> audibleSlots() const;

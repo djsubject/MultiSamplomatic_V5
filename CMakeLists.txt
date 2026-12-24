@@ -39,6 +39,8 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ui/MainView.h
     Source/ui/PluginWindow.cpp
     Source/ui/PluginWindow.h
+    Source/ui/Sounds.cpp
+    Source/ui/Sounds.h
     Source/ui/Theme.cpp
     Source/ui/Theme.h)
 

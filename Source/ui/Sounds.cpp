@@ -1,0 +1,365 @@
+#include "Sounds.h"
+#include <cmath>
+
+namespace ui
+{
+namespace
+{
+    constexpr double timeCurve = 3.2; // short times get most of the knob
+    using Scale = ValueRange::Scale;
+    const ValueRange ranges[]
+    {
+        { 0, 2, 1 }, { -1, 1, 0 }, { -24, 24, 0 }, { -1, 1, 1 },
+        { 0.001, 5, 0.005, Scale::power }, { 0.001, 5, 0.08, Scale::power }, { 0, 1, 0.85 }, { 0.001, 10, 0.12, Scale::power },
+        { 20, 20000, 12000, Scale::logarithmic }, { 0.1, 10, 0.707, Scale::logarithmic }, { 0, 100, 0 },
+        { 0, 24, 24 }, { 1, 64, 64, Scale::linear, true }, { 1, Processor::numOutputs, 1, Scale::linear, true },
+        { 0, 16, 0, Scale::linear, true }, { 0, 16, 0, Scale::linear, true },
+        { 0, 127, 0, Scale::linear, true }, { 0, 127, 127, Scale::linear, true }, { 0, 127, 60, Scale::linear, true },
+        { 1, 127, 1, Scale::linear, true }, { 1, 127, 127, Scale::linear, true }
+    };
+    static_assert(std::size(ranges) == (size_t)Value::count);
+
+    double limited(double v, const ValueRange& r) { return juce::jlimit(r.low, r.high, r.whole ? std::round(v) : v); }
+
+    // Round values that are easy to miss by hand.
+    double snapped(Value v, double x)
+    {
+        if (v == Value::pitch) return std::round(x);
+        if (v == Value::level && std::abs(x - 1.0) < 0.012) return 1.0;
+        if (v == Value::pan && std::abs(x) < 0.02) return 0.0;
+        return x;
+    }
+
+    struct Loudness { double meanSquare = 0.0, peak = 0.0; };
+    Loudness loudnessOf(const Processor::SampleData& sample)
+    {
+        Loudness l; std::int64_t n = 0;
+        for (int c = 0; c < sample.audio.getNumChannels(); ++c)
+        {
+            const float* data = sample.audio.getReadPointer(c);
+            for (int i = 0; i < sample.audio.getNumSamples(); ++i, ++n)
+            {
+                const double v = data[i];
+                l.meanSquare += v * v; l.peak = juce::jmax(l.peak, std::abs(v));
+            }
+        }
+        if (n > 0) l.meanSquare /= (double)n;
+        return l;
+    }
+}
+
+const ValueRange& rangeOf(Value v) { return ranges[(size_t)v]; }
+
+double ValueRange::toTravel(double v) const
+{
+    v = juce::jlimit(low, high, v);
+    if (scale == Scale::logarithmic) return std::log(v / low) / std::log(high / low);
+    const double t = (v - low) / (high - low);
+    return scale == Scale::power ? std::pow(t, 1.0 / timeCurve) : t;
+}
+
+double ValueRange::fromTravel(double t) const
+{
+    t = juce::jlimit(0.0, 1.0, t);
+    if (scale == Scale::logarithmic) return low * std::pow(high / low, t);
+    return low + (high - low) * (scale == Scale::power ? std::pow(t, timeCurve) : t);
+}
+
+//==============================================================================
+bool Sounds::exists(int slot) const
+{
+    return slot >= 0 && slot < Processor::numSlots && std::atomic_load(&processor.getSlot(slot).sample) != nullptr;
+}
+
+SlotSet Sounds::all() const
+{
+    SlotSet s;
+    for (int i = 0; i < Processor::numSlots; ++i) s[(size_t)i] = exists(i);
+    return s;
+}
+
+void Sounds::select(const SlotSet& wanted)
+{
+    selection = wanted & all();
+    if (isSelected(focus)) return;
+    focus = -1;
+    for (int i = 0; i < Processor::numSlots && focus < 0; ++i) if (selection[(size_t)i]) focus = i;
+}
+
+void Sounds::prune() { select(selection); }
+
+void Sounds::click(int slot, bool toggle, bool range, const SlotSet& visible)
+{
+    if (!exists(slot)) return;
+    if (range && exists(focus)) // from the focused sound, which stays the anchor for the next Shift-click
+    {
+        SlotSet wanted = toggle ? selection : SlotSet();
+        for (int i = juce::jmin(focus, slot); i <= juce::jmax(focus, slot); ++i)
+            if (visible[(size_t)i] || i == slot) wanted.set((size_t)i);
+        wanted.set((size_t)focus);
+        select(wanted);
+        return;
+    }
+    SlotSet wanted = toggle ? selection : SlotSet();
+    wanted[(size_t)slot] = !(toggle && selection[(size_t)slot]);
+    if (wanted[(size_t)slot]) focus = slot;
+    select(wanted);
+}
+
+//==============================================================================
+double Sounds::get(int slot, Value v) const
+{
+    const auto& s = processor.getSlot(slot);
+    const auto read = [&]() -> double
+    {
+        switch (v)
+        {
+            case Value::level:        return s.gain.load();
+            case Value::pan:          return s.pan.load();
+            case Value::pitch:        return s.pitch.load();
+            case Value::velocity:     return s.invertVolumeVelocity.load() ? -s.volumeVelocitySensitivity.load() : s.volumeVelocitySensitivity.load();
+            case Value::attack:       return s.attack.load();
+            case Value::decay:        return s.decay.load();
+            case Value::sustain:      return s.sustain.load();
+            case Value::release:      return s.release.load();
+            case Value::cutoff:       return s.filterCutoff.load();
+            case Value::resonance:    return s.filterResonance.load();
+            case Value::crossfade:    return s.loopCrossfadeMs.load();
+            case Value::bend:         return s.bendRange.load();
+            case Value::voices:       return s.polyphony.load();
+            case Value::output:       return s.output.load() + 1;
+            case Value::choke:        return s.chokeGroup.load();
+            case Value::robin:        return s.rrGroup.load();
+            case Value::lowKey:       return s.lowKey.load();
+            case Value::highKey:      return s.highKey.load();
+            case Value::root:         return s.midiNote.load();
+            case Value::lowVelocity:  return s.lowVelocity.load();
+            case Value::highVelocity: return s.highVelocity.load();
+            case Value::count:        break;
+        }
+        return 0.0;
+    };
+    // A damaged project can hold anything; the window and the drags must still get a number.
+    const double value = read();
+    return std::isfinite(value) ? limited(value, rangeOf(v)) : rangeOf(v).initial;
+}
+
+void Sounds::write(int slot, Value v, double x)
+{
+    auto& s = processor.getSlot(slot);
+    const int n = juce::roundToInt(x);
+    switch (v)
+    {
+        // Host parameters: automation has to see the change.
+        case Value::level:        processor.editSlotMixFromUI(slot, false, (float)x); break;
+        case Value::pan:          processor.editSlotMixFromUI(slot, true, (float)x); break;
+        case Value::cutoff:       processor.editSlotFilterFromUI(slot, false, (float)x); break;
+        case Value::resonance:    processor.editSlotFilterFromUI(slot, true, (float)x); break;
+        case Value::pitch:        s.pitch.store((float)x); break;
+        case Value::velocity:     s.volumeVelocitySensitivity.store((float)std::abs(x)); s.invertVolumeVelocity.store(x < 0.0); break;
+        case Value::attack:       s.attack.store((float)x); break;
+        case Value::decay:        s.decay.store((float)x); break;
+        case Value::sustain:      s.sustain.store((float)x); break;
+        case Value::release:      s.release.store((float)x); break;
+        case Value::crossfade:    s.loopCrossfadeMs.store((float)x); break;
+        case Value::bend:         s.bendRange.store((float)x); break;
+        case Value::voices:       s.polyphony.store(n); break;
+        case Value::output:       s.output.store(n - 1); break;
+        case Value::choke:        s.chokeGroup.store(n); break;
+        case Value::robin:        s.rrGroup.store(n); break;
+        // The other end of a zone and its root give way, so that a zone is never inside out.
+        case Value::lowKey:       s.highKey.store(juce::jmax(n, s.highKey.load())); s.midiNote.store(juce::jmax(n, s.midiNote.load())); s.lowKey.store(n); break;
+        case Value::highKey:      s.lowKey.store(juce::jmin(n, s.lowKey.load())); s.midiNote.store(juce::jmin(n, s.midiNote.load())); s.highKey.store(n); break;
+        case Value::root:         s.lowKey.store(juce::jmin(n, s.lowKey.load())); s.highKey.store(juce::jmax(n, s.highKey.load())); s.midiNote.store(n); break;
+        case Value::lowVelocity:  s.highVelocity.store(juce::jmax(n, s.highVelocity.load())); s.lowVelocity.store(n); break;
+        case Value::highVelocity: s.lowVelocity.store(juce::jmin(n, s.lowVelocity.load())); s.highVelocity.store(n); break;
+        case Value::count:        break;
+    }
+}
+
+bool Sounds::apply(const std::vector<std::pair<int, double>>& values, Value v, bool& recorded)
+{
+    bool changed = false;
+    for (const auto& [slot, x] : values)
+    {
+        if (!std::isfinite(x) || !exists(slot) || std::abs(limited(x, rangeOf(v)) - get(slot, v)) < 1.0e-6) continue;
+        if (!recorded) { processor.recordUndoState(); recorded = true; }
+        write(slot, v, limited(x, rangeOf(v)));
+        changed = true;
+    }
+    if (changed) processor.notifyStateChanged();
+    return changed;
+}
+
+bool Sounds::setAll(Value v, double x, const SlotSet& targets)
+{
+    std::vector<std::pair<int, double>> values;
+    for (int i = 0; i < Processor::numSlots; ++i) if (targets[(size_t)i]) values.emplace_back(i, x);
+    bool recorded = false;
+    return apply(values, v, recorded);
+}
+
+//==============================================================================
+void Sounds::beginDrag(Value v, const SlotSet& targets, int reference)
+{
+    endDrag();
+    dragged = v;
+    for (int i = 0; i < Processor::numSlots; ++i)
+        if (targets[(size_t)i] && exists(i)) starts.push_back({ i, get(i, v) });
+    const auto it = std::find_if(starts.begin(), starts.end(), [&](const Start& s) { return s.slot == reference; });
+    if (it != starts.end()) std::iter_swap(starts.begin(), it);
+}
+
+bool Sounds::drag(double travel, bool fine)
+{
+    if (starts.empty() || !std::isfinite(travel)) return false;
+    const auto& range = rangeOf(dragged);
+    const double from = range.toTravel(starts.front().value);
+
+    // Past the point where the last sound reaches its limit, further movement would only have to be undone
+    // before anything moves back. Levels keep their ratios, so there the quietest sound decides.
+    double lowest = 1.0, highest = 0.0;
+    for (const auto& s : starts) { const double t = range.toTravel(s.value); lowest = juce::jmin(lowest, t); highest = juce::jmax(highest, t); }
+    const bool ratios = dragged == Value::level && starts.front().value > 0.0;
+    travelled = ratios ? juce::jlimit(-from, juce::jmax(1.0 - from, lowest > 0.0 ? juce::jmin(1.0, from / lowest - from) : 1.0), travelled + travel)
+                       : juce::jlimit(-highest, 1.0 - lowest, travelled + travel);
+
+    double to = from + travelled;
+    if (!fine && std::abs(travelled) > 1.0e-9 && to > 0.0 && to < 1.0) to = range.toTravel(snapped(dragged, range.fromTravel(to)));
+
+    std::vector<std::pair<int, double>> values;
+    for (const auto& s : starts)
+    {
+        double x = s.value;
+        if (std::abs(to - from) > 1.0e-9) // otherwise exactly the value from before the drag
+            x = ratios ? s.value * to / from : range.fromTravel(range.toTravel(s.value) + to - from);
+        values.emplace_back(s.slot, x);
+    }
+    return apply(values, dragged, dragRecorded);
+}
+
+void Sounds::endDrag()
+{
+    starts.clear(); zoneStarts.clear();
+    travelled = 0.0;
+    dragRecorded = false;
+}
+
+//==============================================================================
+std::vector<Sounds::Zone> Sounds::zonesOf(const SlotSet& targets) const
+{
+    std::vector<Zone> zones;
+    for (int i = 0; i < Processor::numSlots; ++i)
+        if (targets[(size_t)i] && exists(i))
+            zones.push_back({ i, (int)get(i, Value::lowKey), (int)get(i, Value::highKey), (int)get(i, Value::root),
+                              (int)get(i, Value::lowVelocity), (int)get(i, Value::highVelocity) });
+    return zones;
+}
+
+bool Sounds::write(const std::vector<Zone>& zones, bool& recorded)
+{
+    bool changed = false;
+    for (const auto& z : zones)
+    {
+        auto& s = processor.getSlot(z.slot);
+        if (!exists(z.slot) || (s.lowKey.load() == z.low && s.highKey.load() == z.high && s.midiNote.load() == z.root
+            && s.lowVelocity.load() == z.bottom && s.highVelocity.load() == z.top)) continue;
+        if (!recorded) { processor.recordUndoState(); recorded = true; }
+        s.lowKey.store(z.low); s.highKey.store(z.high); s.midiNote.store(z.root);
+        s.lowVelocity.store(z.bottom); s.highVelocity.store(z.top);
+        changed = true;
+    }
+    if (changed) processor.notifyStateChanged();
+    return changed;
+}
+
+void Sounds::beginZoneDrag(int edges, const SlotSet& targets)
+{
+    endDrag();
+    zoneEdges = edges;
+    zoneStarts = zonesOf(targets);
+}
+
+bool Sounds::dragZones(int keys, int velocities)
+{
+    if (zoneStarts.empty()) return false;
+    // The group stops as a whole when its first zone reaches a limit.
+    int left = -127, right = 127, down = -126, up = 126;
+    for (const auto& z : zoneStarts)
+    {
+        if (zoneEdges == none) { left = juce::jmax(left, -z.low); right = juce::jmin(right, 127 - z.high); down = juce::jmax(down, 1 - z.bottom); up = juce::jmin(up, 127 - z.top); }
+        if (zoneEdges & low)    { left = juce::jmax(left, -z.low);          right = juce::jmin(right, z.high - z.low); }
+        if (zoneEdges & high)   { left = juce::jmax(left, z.low - z.high);  right = juce::jmin(right, 127 - z.high); }
+        if (zoneEdges & top)    { down = juce::jmax(down, z.bottom - z.top); up = juce::jmin(up, 127 - z.top); }
+        if (zoneEdges & bottom) { down = juce::jmax(down, 1 - z.bottom);     up = juce::jmin(up, z.top - z.bottom); }
+    }
+    const int x = juce::jlimit(left, right, keys), y = juce::jlimit(down, up, velocities);
+    auto zones = zoneStarts;
+    for (auto& z : zones)
+    {
+        if (zoneEdges == none) { z.low += x; z.high += x; z.root += x; z.bottom += y; z.top += y; continue; }
+        if (zoneEdges & low) z.low += x;
+        if (zoneEdges & high) z.high += x;
+        if (zoneEdges & top) z.top += y;
+        if (zoneEdges & bottom) z.bottom += y;
+        z.root = juce::jlimit(z.low, z.high, z.root);
+    }
+    return write(zones, dragRecorded);
+}
+
+bool Sounds::arrange(Arrange how, const SlotSet& targets)
+{
+    auto zones = zonesOf(targets);
+    const int n = (int)zones.size();
+    const bool layers = how == Arrange::layersByName || how == Arrange::layersByLoudness || how == Arrange::layersByPeak;
+    if (n == 0 || (layers && n > 127)) return false; // there are 127 velocities
+
+    int first = 127, last = 0;
+    for (const auto& z : zones) { first = juce::jmin(first, z.low); last = juce::jmax(last, z.high); }
+
+    if (layers || how == Arrange::oneKeyEach || how == Arrange::spread)
+    {
+        struct Key { juce::String name; double level; };
+        std::array<Key, (size_t)Processor::numSlots> keys;
+        for (const auto& z : zones)
+        {
+            const auto sample = std::atomic_load(&processor.getSlot(z.slot).sample);
+            auto& key = keys[(size_t)z.slot];
+            key = { juce::File(sample->path).getFileName(), 0.0 };
+            if (how == Arrange::layersByLoudness) key.level = loudnessOf(*sample).meanSquare;
+            if (how == Arrange::layersByPeak) key.level = loudnessOf(*sample).peak;
+        }
+        std::stable_sort(zones.begin(), zones.end(), [&](const Zone& a, const Zone& b)
+        {
+            const auto& x = keys[(size_t)a.slot]; const auto& y = keys[(size_t)b.slot];
+            return juce::exactlyEqual(x.level, y.level) ? x.name.compareNatural(y.name) < 0 : x.level < y.level;
+        });
+    }
+
+    const int width = how == Arrange::spread ? juce::jmax(1, (last - first + 1) / n) : 1;
+    const int start = juce::jmin(first, 128 - n * width);
+    for (int i = 0; i < n; ++i)
+    {
+        auto& z = zones[(size_t)i];
+        switch (how)
+        {
+            case Arrange::oneKeyEach: z.low = z.high = z.root = start + i; z.bottom = 1; z.top = 127; break;
+            case Arrange::spread:
+                z.low = start + i * width;
+                z.high = i == n - 1 ? juce::jmax(last, z.low) : z.low + width - 1;
+                z.bottom = 1; z.top = 127;
+                break;
+            case Arrange::layersByName: case Arrange::layersByLoudness: case Arrange::layersByPeak:
+                z.low = first; z.high = last;
+                z.bottom = 1 + i * 127 / n; z.top = (i + 1) * 127 / n;
+                break;
+            case Arrange::reverseLayers: { const int b = z.bottom; z.bottom = 128 - z.top; z.top = 128 - b; break; }
+            case Arrange::fullVelocity: z.bottom = 1; z.top = 127; break;
+            case Arrange::wholeKeyboard: z.low = 0; z.high = 127; break;
+        }
+        z.root = juce::jlimit(z.low, z.high, z.root);
+    }
+    bool recorded = false;
+    return write(zones, recorded);
+}
+}

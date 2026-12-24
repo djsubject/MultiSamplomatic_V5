@@ -11,6 +11,7 @@
 - The open editor uses far less CPU: it is repainted only when something changes.
 - MIDI events placed outside the audio block by a host are no longer lost, which could leave notes hanging. Switching a slot from One Shot to a loop no longer leaves released notes sounding.
 - Replacing the sample of a sounding slot stops its notes.
+- Sustain pedal (CC64): released notes are held until the pedal is up. If CC64 is assigned to a filter, it keeps controlling the filter instead.
 
 ## V5.1.0
 

@@ -16,7 +16,7 @@ A streamlined, multi-output sampler designed around working quickly with audio s
 - Independent loop points, Continuous and Sustain looping, WAV loop metadata import and adjustable overlap crossfade (XFADE).
 - Per-sample or global low-pass, high-pass, band-pass and notch filtering, pitch bend, gain and pan.
 - Smart key-zone and velocity-layer drag-and-drop import, zone duplication using Alt+Drag, multi-selection editing and undo/redo.
-- MIDI CC learn and adjustable mapping ranges; master volume (CC7) and pan (CC10).
+- MIDI CC learn and adjustable mapping ranges; master volume (CC7) and pan (CC10); sustain pedal (CC64).
 - 516 host automation parameters, grouped by slot.
 - Missing sample protection, manual and folder-based recovery, and portable kits with copied audio. See [sample management](docs/RELEASE2_SAMPLE_MANAGEMENT.md).
 - Project state and reusable kits; Compact and Classic GUI layouts.

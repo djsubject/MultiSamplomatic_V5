@@ -466,6 +466,7 @@ void MultiSamplomaticAudioProcessor::prepareToPlay(double sampleRate, int)
     heldKeyboardNote.store(-1);
     lastKeyboardRequest = 0;
     keyboardRequest.store(0);
+    sustainPedals = 0;
     pendingAuditionSlot.store(-1);
     heldAuditionSlot.store(-1);
     updatePitchShifters();
@@ -973,11 +974,29 @@ void MultiSamplomaticAudioProcessor::releaseVoice(Voice& voice)
     voice.stage = 4;
 }
 
+void MultiSamplomaticAudioProcessor::setSustainPedal(int midiChannel, bool down)
+{
+    const unsigned int channel = 1u << (midiChannel - 1);
+    if (down) { sustainPedals |= channel; return; }
+    sustainPedals &= ~channel;
+    for (auto& v : voices)
+        if (v.active && v.heldByPedal && v.midiChannel == midiChannel)
+        {
+            v.heldByPedal = false;
+            if (v.stage != 4 && v.terminationRemaining == 0) releaseVoice(v);
+        }
+}
+
 void MultiSamplomaticAudioProcessor::releaseVoicesForNote(int note, int midiChannel, bool keyboardVoice)
 {
+    // The keyboard in the mapping view does not follow the pedal.
+    const bool pedalDown = !keyboardVoice && (sustainPedals & (1u << (midiChannel - 1))) != 0;
     for (auto& v : voices)
         if (v.active && v.slot >= 0 && !v.auditionVoice && v.triggeredNote == note && v.midiChannel == midiChannel && v.keyboardVoice == keyboardVoice && v.stage != 4 && v.terminationRemaining == 0)
-            releaseVoice(v);
+        {
+            if (pedalDown) v.heldByPedal = true;
+            else releaseVoice(v);
+        }
 }
 
 void MultiSamplomaticAudioProcessor::setIHostApplication(Steinberg::FUnknown* host)
@@ -1324,16 +1343,20 @@ void MultiSamplomaticAudioProcessor::handleMidiEvent(const juce::MidiMessageMeta
         for (auto& key : heldMidiKeys) key.store(0);
         keyboardRequest.store(0); lastKeyboardRequest = 0; heldKeyboardNote.store(-1);
         cancelAudition = true;
+        // A host that stops playback may never send the pedal's release.
+        sustainPedals = 0;
         pendingAuditionSlot.store(-1); heldAuditionSlot.store(-1);
         for (auto& v : voices) if (v.active) { v.stage = 4; v.releaseStep = v.envelope / (0.01f * (float)currentSampleRate); }
     }
+    else if (message.isResetAllControllers())
+        setSustainPedal(message.getChannel(), false);
     else if (message.isController() && message.getControllerNumber() < 120)
     {
         const int cc = message.getControllerNumber();
         const float t = message.getControllerValue() / 127.0f;
         if (cc != 7 && cc != 10) { lastFilterCC.store(cc); filterCCSerial.fetch_add(1); }
         ccValues[(size_t)cc].store(message.getControllerValue());
-        bool changed = false;
+        bool changed = false, controlsFilter = false;
         if (cc == 7 && masterVolume.exchange(t) != t) changed = true;
         if (cc == 10) {
             const int v = message.getControllerValue();
@@ -1342,6 +1365,7 @@ void MultiSamplomaticAudioProcessor::handleMidiEvent(const juce::MidiMessageMeta
         }
         auto apply = [&](auto& target, const auto& assignment, const auto& range, bool resonance) {
             if (assignment.load() != cc) return;
+            controlsFilter = true;
             const int packed = range.load();
             const float lo = (packed % 101) / 100.0f, hi = (packed / 101) / 100.0f;
             const float x = lo + (hi-lo)*t;
@@ -1355,6 +1379,13 @@ void MultiSamplomaticAudioProcessor::handleMidiEvent(const juce::MidiMessageMeta
             apply(slot.filterResonance, slot.resonanceCC, slot.resonanceRange, true);
         }
         if (changed) filterChangeSerial.fetch_add(1);
+        // A pedal assigned to a filter keeps that function. Its release always counts,
+        // so that assigning it while it is down cannot leave notes hanging.
+        if (cc == 64)
+        {
+            const bool down = message.getControllerValue() >= 64;
+            if (!down || !controlsFilter) setSustainPedal(message.getChannel(), down);
+        }
     }
 }
 

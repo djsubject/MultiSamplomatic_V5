@@ -198,6 +198,7 @@ private:
         int midiChannel = 1;
         int triggeredNote = -1;
         bool keyReleased = false;
+        bool heldByPedal = false; // key is up, but the sustain pedal is down
         bool keyboardVoice = false;
         bool auditionVoice = false;
         float cachedCutoff = -1.0f, cachedResonance = -1.0f;
@@ -339,6 +340,8 @@ private:
     void updateVoiceFilter(Voice& voice, int filterType, float targetCutoff, float targetQ);
     static PlaybackRegion playbackRegion(const Voice& voice, const Slot& slot, const SampleData& sample);
     void releaseVoice(Voice& voice);
+    void setSustainPedal(int midiChannel, bool down);
+    unsigned int sustainPedals = 0; // one bit per MIDI channel, audio thread only
     int lastKeyboardRequest = 0;
     void chokeVoices(unsigned int groups);
     std::array<bool, numSlots> audibleSlots() const;

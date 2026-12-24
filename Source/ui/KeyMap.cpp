@@ -1,0 +1,624 @@
+#include "KeyMap.h"
+#include <algorithm>
+#include <cmath>
+#include <functional>
+
+namespace ui
+{
+namespace
+{
+    constexpr float overviewHeight = 14.0f, narrowestView = 4.0f;
+    constexpr float textSize = 12.0f, smallText = 11.0f, wideZone = 58.0f;
+    const juce::Colour zoneFill { 0x387f9cc4 }, zoneLine { 0x888aa6cd }, zoneText { 0xffd5dce6 }, missingText { 0xffffb4ad };
+    const juce::Colour whiteKey { 0xffdfe3e7 }, blackKey { 0xff20252b }, whiteInZone { 0xffbfe9e2 }, blackInZone { 0xff2c6e64 }, rootDot { 0xff0d8f7c };
+
+    bool isBlack(int note) { const int n = note % 12; return n == 1 || n == 3 || n == 6 || n == 8 || n == 10; }
+    int whiteIndex(int note) { constexpr int index[] { 0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6 }; return index[note % 12]; }
+    juce::String noteName(int note) { return juce::MidiMessage::getMidiNoteName(note, true, true, 4); }
+
+    // Fitting names measures many shortened versions, so it adds up widths of single characters.
+    class CharacterWidths
+    {
+    public:
+        explicit CharacterWidths(const juce::Font& f)
+        {
+            for (int i = 0; i < 128; ++i)
+                widths[(size_t)i] = i < 32 ? 0.0f : juce::GlyphArrangement::getStringWidth(f, juce::String::charToString((juce::juce_wchar)i));
+        }
+        float of(const juce::String& s) const
+        {
+            float w = 0.0f;
+            for (auto p = s.getCharPointer(); !p.isEmpty();) { const auto c = p.getAndAdvance(); w += widths[c < 128 ? (size_t)c : (size_t)'m']; }
+            return w;
+        }
+    private:
+        std::array<float, 128> widths;
+    };
+    const CharacterWidths& widthsOf(bool semiBold)
+    {
+        static const CharacterWidths regular(font(textSize)), bold(font(textSize, true));
+        return semiBold ? bold : regular;
+    }
+
+    // Names in a kit usually differ at the end, so they are shortened in the middle.
+    juce::String shortened(const juce::String& name, float width, const CharacterWidths& widths)
+    {
+        if (widths.of(name) <= width) return name;
+        const auto dots = juce::String::charToString(0x2026);
+        int left = name.length() / 2, right = left;
+        juce::String result = name;
+        while (left > 0 || right < name.length())
+        {
+            result = name.substring(0, left) + dots + name.substring(right);
+            if (widths.of(result) <= width) break;
+            if (left > 0 && left >= name.length() - right) --left; else ++right;
+        }
+        return result;
+    }
+}
+
+KeyMap::KeyMap(Processor& p, Sounds& s) : processor(p), sounds(s)
+{
+    setName("Key map");
+    setTitle("Key map");
+    setOpaque(true);
+    zoomOut.setTooltip("Zoom out. The wheel does the same");
+    all.setTooltip("Show all zones. Double-click on the overview does the same");
+    zoomIn.setTooltip("Zoom in. The wheel does the same");
+    zoomOut.onClick = [this] { zoom(1.4f); };
+    all.onClick = [this] { showAll(); };
+    zoomIn.onClick = [this] { zoom(1.0f / 1.4f); };
+    for (auto* b : { &zoomOut, &all, &zoomIn }) addAndMakeVisible(b);
+}
+
+//==============================================================================
+KeyMap::View KeyMap::view() const
+{
+    const float span = juce::jlimit(narrowestView, 128.0f, processor.mappingSpan.load());
+    return { juce::jlimit(0.0f, 128.0f - span, processor.mappingStart.load()), span };
+}
+
+KeyMap::View KeyMap::fitted() const
+{
+    int low = 128, high = -1;
+    for (const auto& l : looks) if (l.sample) { low = juce::jmin(low, l.low); high = juce::jmax(high, l.high); }
+    if (high < low) return { 0.0f, 128.0f };
+    const float span = juce::jlimit(24.0f, 128.0f, (float)(high - low + 3));
+    return { juce::jlimit(0.0f, 128.0f - span, ((float)(low + high + 1) - span) * 0.5f), span };
+}
+
+void KeyMap::setView(View v, bool tellHost)
+{
+    v.span = juce::jlimit(narrowestView, 128.0f, v.span);
+    v.start = juce::jlimit(0.0f, 128.0f - v.span, v.start);
+    if (v == view()) return;
+    processor.mappingSpan.store(v.span);
+    processor.mappingStart.store(v.start);
+    if (tellHost) processor.notifyStateChanged();
+    update();
+}
+
+void KeyMap::showAll() { setView(fitted()); }
+
+void KeyMap::zoom(float factor, float anchor)
+{
+    const auto v = view();
+    const float span = juce::jlimit(narrowestView, 128.0f, v.span * factor);
+    setView({ v.start + anchor * (v.span - span), span });
+}
+
+//==============================================================================
+void KeyMap::refreshPicture(int slot, const std::shared_ptr<const Processor::SampleData>& sample)
+{
+    auto& picture = pictures[(size_t)slot];
+    if (picture.sample.lock() == sample) return;
+    picture.sample = sample;
+    picture.name = juce::File(sample->path).getFileNameWithoutExtension();
+    picture.peaks.fill(0.0f);
+    const auto& audio = sample->audio;
+    const int bars = (int)picture.peaks.size(), length = audio.getNumSamples();
+    if (length == 0 || audio.getNumChannels() == 0) return;
+    // A picture a few pixels high needs no more than a couple of hundred values for each bar.
+    const float* data = audio.getReadPointer(0);
+    for (int i = 0; i < bars; ++i)
+    {
+        const int from = (int)((juce::int64)length * i / bars), to = (int)((juce::int64)length * (i + 1) / bars);
+        const int step = juce::jmax(1, (to - from) / 256);
+        for (int j = from; j < to; j += step) picture.peaks[(size_t)i] = juce::jmax(picture.peaks[(size_t)i], std::abs(data[j]));
+    }
+}
+
+// Notes, automation, undo and the classic window change things without telling this view.
+void KeyMap::update()
+{
+    std::array<Look, (size_t)Processor::numSlots> now;
+    SlotSet nowSounding;
+    KeySet nowHeld;
+    bool soloed = false;
+    for (int i = 0; i < Processor::numSlots; ++i)
+    {
+        const auto& s = processor.getSlot(i);
+        const auto sample = std::atomic_load(&s.sample);
+        if (!sample) continue;
+        refreshPicture(i, sample);
+        now[(size_t)i] = { sample.get(), s.lowKey.load(), s.highKey.load(), s.midiNote.load(), s.lowVelocity.load(), s.highVelocity.load(),
+                           sounds.isSelected(i), sample->audio.getNumSamples() == 0, s.muted.load() };
+        nowSounding[(size_t)i] = processor.activeSlotVoices[(size_t)i].load();
+        soloed = soloed || s.soloed.load();
+    }
+    if (soloed)
+        for (int i = 0; i < Processor::numSlots; ++i)
+            if (now[(size_t)i].sample && !processor.getSlot(i).soloed.load()) now[(size_t)i].quiet = true;
+    for (int n = 0; n < 128; ++n)
+        nowHeld[(size_t)n] = processor.heldMidiKeys[(size_t)n].load() != 0 || processor.heldKeyboardNote.load() == n;
+
+    const auto v = view();
+    const bool changed = now != looks || !(v == painted) || focus != sounds.focused();
+    const auto keys = nowHeld ^ heldKeys;
+    const auto slots = nowSounding ^ sounding;
+    heldKeys = nowHeld;
+    sounding = nowSounding;
+    if (changed)
+    {
+        looks = now;
+        painted = v;
+        focus = sounds.focused();
+        layOut();
+        repaint();
+    }
+    else
+    {
+        for (int n = 0; n < 128; ++n) if (keys[(size_t)n]) repaint(keyArea(n).getSmallestIntegerContainer());
+        if (slots.any()) for (const auto& z : zones) if ((z.stacked & slots).any()) repaint(z.box.getSmallestIntegerContainer());
+    }
+
+    const bool buttons = isMouseOver(true) || !(v == fitted());
+    for (auto* b : { &zoomOut, &all, &zoomIn }) b->setVisible(buttons);
+}
+
+void KeyMap::resized()
+{
+    auto row = getLocalBounds().reduced(8).removeFromTop(28);
+    for (auto* b : { &zoomIn, &all, &zoomOut }) b->setBounds(row.removeFromRight(b->idealWidth()));
+    layOut();
+    repaint();
+}
+
+void KeyMap::layOut()
+{
+    bool layers = false;
+    for (const auto& l : looks) layers = layers || (l.sample && (l.bottom > 1 || l.top < 127));
+    auto area = getLocalBounds().toFloat().withTrimmedLeft(layers ? 30.0f : 8.0f).withTrimmedRight(8.0f);
+    overview = area.removeFromBottom(overviewHeight).withTrimmedTop(3.0f).withTrimmedBottom(2.0f);
+    keyboard = area.removeFromBottom(juce::jlimit(40.0f, 72.0f, (float)getHeight() * 0.17f)).withTrimmedTop(-3.0f).withTrimmedBottom(4.0f);
+    plot = area.withTrimmedTop(10.0f).withTrimmedBottom(6.0f);
+
+    zones.clear();
+    if (plot.getWidth() < 1.0f || plot.getHeight() < 1.0f) return;
+    for (const bool selected : { false, true })
+        for (int i = 0; i < Processor::numSlots; ++i)
+        {
+            const auto& l = looks[(size_t)i];
+            if (!l.sample) continue;
+            // Of sounds with exactly the same zone, show the focused one, or a selected one, or the first.
+            Zone z;
+            for (int j = 0; j < Processor::numSlots; ++j)
+            {
+                const auto& other = looks[(size_t)j];
+                if (!other.sample || !other.samePlace(l)) continue;
+                z.stacked.set((size_t)j);
+                if (z.slot < 0 || j == focus || (z.slot != focus && other.selected && !looks[(size_t)z.slot].selected)) z.slot = j;
+            }
+            if (z.slot != i || l.selected != selected) continue;
+            z.box = boxOf(l);
+            if (z.box.getRight() < plot.getX() || z.box.getX() > plot.getRight()) continue;
+            placeText(z);
+            zones.push_back(std::move(z));
+        }
+}
+
+juce::Rectangle<float> KeyMap::boxOf(const Look& l) const
+{
+    const float unit = plot.getHeight() / 127.0f;
+    return { xOf((float)l.low), plot.getY() + (float)(127 - l.top) * unit, (float)(l.high - l.low + 1) * keyWidth(), (float)(l.top - l.bottom + 1) * unit };
+}
+
+void KeyMap::placeText(Zone& z) const
+{
+    const auto& widths = widthsOf(looks[(size_t)z.slot].selected);
+    auto name = pictures[(size_t)z.slot].name;
+    if (z.stacked.count() > 1) name << "  " << juce::String::charToString(0x00d7) << (int)z.stacked.count();
+    const float w = z.box.getWidth() - 2.0f, h = z.box.getHeight() - 2.0f;
+    if (w >= wideZone)
+    {
+        if (h > 44.0f && widths.of(name) > w - 14.0f)
+            for (int i = 1; i < name.length(); ++i)
+                if (juce::String("-_ ").containsChar(name[i - 1]) && widths.of(name.substring(0, i)) <= w - 12.0f && widths.of(name.substring(i)) <= w - 12.0f)
+                {
+                    z.line1 = name.substring(0, i); z.line2 = name.substring(i);
+                    return;
+                }
+        if (h >= 16.0f) z.line1 = shortened(name, w - 14.0f, widths);
+    }
+    else if (w >= 13.0f && h > 40.0f)
+    {
+        z.vertical = true;
+        z.line1 = shortened(name, h - 16.0f, widths);
+    }
+}
+
+//==============================================================================
+void KeyMap::paint(juce::Graphics& g)
+{
+    g.fillAll(colours::well);
+    if (plot.getWidth() < 1.0f || plot.getHeight() < 1.0f) return;
+    paintZones(g);
+    paintKeyboard(g);
+    paintOverview(g);
+    if (label.isNotEmpty())
+    {
+        g.setColour(colours::strong);
+        g.fillRoundedRectangle(labelArea.toFloat(), 5.0f);
+        g.setColour(colours::text);
+        g.setFont(font(textSize));
+        g.drawText(label, labelArea.reduced(8, 0), juce::Justification::centredLeft, true);
+    }
+}
+
+void KeyMap::paintZones(juce::Graphics& g) const
+{
+    if (plot.getX() > 9.0f)
+    {
+        g.setColour(colours::textDim);
+        g.setFont(font(smallText));
+        for (const int v : { 127, 64, 1 })
+        {
+            const float y = plot.getY() + (float)(127 - v) * plot.getHeight() / 127.0f + (v == 127 ? 5.0f : v == 1 ? -4.0f : 0.0f);
+            g.drawText(juce::String(v), juce::Rectangle<float>(0.0f, y - 7.0f, plot.getX() - 6.0f, 14.0f), juce::Justification::centredRight, false);
+        }
+    }
+
+    const juce::Graphics::ScopedSaveState state(g);
+    g.reduceClipRegion(plot.withTrimmedBottom(-2.0f).getSmallestIntegerContainer());
+    g.setColour(juce::Colours::white.withAlpha(0.02f));
+    for (int n = (int)painted.start; n < 128 && (float)n < painted.start + painted.span; ++n)
+        if (isBlack(n)) g.fillRect(xOf((float)n), plot.getY(), keyWidth(), plot.getHeight());
+
+    if (std::none_of(looks.begin(), looks.end(), [](const Look& l) { return l.sample != nullptr; }))
+    {
+        auto area = plot.withSizeKeepingCentre(plot.getWidth(), 48.0f);
+        g.setColour(colours::text); g.setFont(font(16.0f, true));
+        g.drawText("No sounds yet", area.removeFromTop(26.0f), juce::Justification::centred, true);
+        g.setColour(colours::textSoft); g.setFont(font(13.0f));
+        g.drawText("For now, load them in the classic window. It is in the Size menu.", area, juce::Justification::centred, true);
+        return;
+    }
+
+    // Zones hide the stripes of the black keys, but not each other.
+    g.setColour(colours::well);
+    for (const auto& z : zones) g.fillRect(z.box.reduced(1.0f));
+    for (const auto& z : zones) if (g.clipRegionIntersects(z.box.getSmallestIntegerContainer())) paintZone(g, z);
+}
+
+void KeyMap::paintZone(juce::Graphics& g, const Zone& z) const
+{
+    const auto& l = looks[(size_t)z.slot];
+    const auto box = z.box.reduced(1.0f);
+    const auto tint = [&](juce::Colour c) { return l.quiet ? c.withMultipliedAlpha(0.35f) : c; };
+    if (l.selected) { g.setColour(tint(colours::well.withAlpha(0.92f))); g.fillRoundedRectangle(box, 4.0f); }
+    if (l.missing) g.setColour(tint(colours::red.withAlpha(0.15f)));
+    else if (l.selected) g.setGradientFill(juce::ColourGradient::vertical(tint(colours::accent.withAlpha(0.28f)), box.getY(), tint(colours::accent.withAlpha(0.11f)), box.getBottom()));
+    else g.setColour(tint(zoneFill));
+    g.fillRoundedRectangle(box, 4.0f);
+    if ((z.stacked & sounding).any()) { g.setColour(juce::Colours::white.withAlpha(0.2f)); g.fillRoundedRectangle(box, 4.0f); }
+
+    if (l.missing)
+    {
+        juce::Path outline, dashed;
+        outline.addRoundedRectangle(box, 4.0f);
+        const float dashes[] { 4.0f, 3.0f };
+        juce::PathStrokeType(1.0f).createDashedStroke(dashed, outline, dashes, 2);
+        g.setColour(tint(colours::red));
+        g.fillPath(dashed);
+    }
+    else
+    {
+        g.setColour(tint(l.selected ? colours::accent.withAlpha(0.8f) : zoneLine));
+        g.drawRoundedRectangle(box, 4.0f, 1.0f);
+    }
+
+    if (!l.missing && box.getWidth() > 70.0f && box.getHeight() > 56.0f)
+    {
+        const auto& peaks = pictures[(size_t)z.slot].peaks;
+        const float centre = box.getCentreY() + 8.0f, tallest = juce::jmin(34.0f, box.getHeight() / 2.0f - 16.0f);
+        const float step = (box.getWidth() - 16.0f) / (float)peaks.size();
+        juce::RectangleList<float> bars;
+        bars.ensureStorageAllocated((int)peaks.size());
+        for (size_t i = 0; i < peaks.size(); ++i)
+        {
+            const float h = juce::jmin(1.0f, peaks[i]) * tallest;
+            bars.addWithoutMerging({ box.getX() + 8.0f + (float)i * step, centre - h, juce::jmax(1.0f, step - 1.0f), h * 2.0f + 0.5f });
+        }
+        g.setColour(tint(l.selected ? colours::accent.withAlpha(0.47f) : juce::Colour(0x449db6da)));
+        g.fillRectList(bars);
+    }
+
+    g.setColour(tint(l.missing ? missingText : l.selected ? juce::Colours::white : zoneText));
+    g.setFont(font(textSize, l.selected));
+    if (z.vertical)
+    {
+        const juce::Graphics::ScopedSaveState state(g);
+        g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi).translated(box.getCentreX(), box.getBottom() - 8.0f));
+        g.drawText(z.line1, juce::Rectangle<float>(0.0f, -8.0f, box.getHeight(), 16.0f), juce::Justification::centredLeft, false);
+    }
+    else
+    {
+        g.drawText(z.line1, juce::Rectangle<float>(box.getX() + 7.0f, box.getY() + (box.getHeight() < 24.0f ? box.getHeight() / 2.0f - 8.0f : 5.0f), box.getWidth(), 16.0f), juce::Justification::centredLeft, false);
+        if (z.line2.isNotEmpty()) g.drawText(z.line2, juce::Rectangle<float>(box.getX() + 7.0f, box.getY() + 21.0f, box.getWidth(), 16.0f), juce::Justification::centredLeft, false);
+    }
+
+    // The root key, where the sound is not transposed.
+    if (l.high > l.low && keyWidth() > 2.0f)
+    {
+        const float x = std::round(xOf((float)l.root) + keyWidth() / 2.0f) + 0.5f;
+        const float top = z.vertical || z.line1.isEmpty() || box.getHeight() <= 40.0f ? 2.0f : z.line2.isNotEmpty() ? 38.0f : 24.0f;
+        const float dashes[] { 2.0f, 3.0f };
+        g.setColour(tint(juce::Colours::white.withAlpha(l.selected ? 0.5f : 0.28f)));
+        g.drawDashedLine({ x, box.getY() + top, x, box.getBottom() }, dashes, 2, 1.0f);
+    }
+}
+
+juce::Rectangle<float> KeyMap::keyArea(int note) const
+{
+    if (isBlack(note)) return { xOf((float)note), keyboard.getY(), keyWidth(), keyboard.getHeight() * 0.62f };
+    const float width = keyWidth() * 12.0f / 7.0f;
+    return { xOf((float)(note - note % 12)) + (float)whiteIndex(note) * width, keyboard.getY(), width, keyboard.getHeight() };
+}
+
+void KeyMap::paintKeyboard(juce::Graphics& g) const
+{
+    if (!g.clipRegionIntersects(keyboard.getSmallestIntegerContainer())) return;
+    const juce::Graphics::ScopedSaveState state(g);
+    g.reduceClipRegion(keyboard.getSmallestIntegerContainer());
+    const Look* shown = focus >= 0 && looks[(size_t)focus].sample ? &looks[(size_t)focus] : nullptr;
+    const auto inZone = [&](int n) { return shown && n >= shown->low && n <= shown->high; };
+    const int first = juce::jmax(0, (int)painted.start - 1), last = juce::jmin(127, (int)std::ceil(painted.start + painted.span) + 1);
+    g.setFont(font(smallText));
+    for (int n = first; n <= last; ++n)
+    {
+        if (isBlack(n)) continue;
+        const auto key = keyArea(n);
+        if (!g.clipRegionIntersects(key.getSmallestIntegerContainer())) continue;
+        g.setColour(heldKeys[(size_t)n] ? colours::accent : inZone(n) ? whiteInZone : whiteKey);
+        g.fillRoundedRectangle(key.reduced(0.5f, 0.0f), juce::jmin(3.0f, key.getWidth() / 4.0f));
+        if (n % 12 == 0 && widthsOf(false).of(noteName(n)) * smallText / textSize <= key.getWidth())
+        {
+            g.setColour(juce::Colour(0xff4c545d));
+            g.drawText(noteName(n), key.withTrimmedTop(key.getHeight() - 16.0f), juce::Justification::centred, false);
+        }
+    }
+    for (int n = first; n <= last; ++n)
+        if (isBlack(n))
+        {
+            g.setColour(heldKeys[(size_t)n] ? colours::accent : inZone(n) ? blackInZone : blackKey);
+            g.fillRoundedRectangle(keyArea(n), juce::jmin(2.0f, keyWidth() / 4.0f));
+        }
+    if (shown)
+    {
+        const auto key = keyArea(shown->root);
+        const float radius = juce::jmin(5.0f, keyWidth() / 2.4f);
+        const float y = isBlack(shown->root) ? key.getBottom() - 9.0f : juce::jmin(keyboard.getY() + keyboard.getHeight() * 0.62f + 7.0f, keyboard.getBottom() - 21.0f);
+        const juce::Rectangle<float> dot(key.getCentreX() - radius, y - radius, radius * 2.0f, radius * 2.0f);
+        g.setColour(rootDot); g.fillEllipse(dot);
+        g.setColour(juce::Colours::white); g.drawEllipse(dot, 1.5f);
+    }
+}
+
+void KeyMap::paintOverview(juce::Graphics& g) const
+{
+    if (!g.clipRegionIntersects(overview.getSmallestIntegerContainer())) return;
+    g.setColour(juce::Colours::white.withAlpha(0.05f));
+    g.fillRoundedRectangle(overview, 3.0f);
+    for (const bool selected : { false, true })
+    {
+        g.setColour(selected ? colours::accent : juce::Colour(0x998aa6cd));
+        for (const auto& l : looks)
+            if (l.sample && l.selected == selected)
+                g.fillRect(overviewX((float)l.low) + 0.5f, overview.getY() + 3.0f, juce::jmax(1.0f, overviewX((float)l.high + 1.0f) - overviewX((float)l.low) - 1.0f), overview.getHeight() - 6.0f);
+    }
+    const auto frame = juce::Rectangle<float>(overviewX(painted.start), overview.getY(), painted.span * plot.getWidth() / 128.0f, overview.getHeight()).reduced(0.5f);
+    g.setColour(juce::Colours::white.withAlpha(moved && (gesture == Gesture::scroll || gesture == Gesture::overview) ? 0.2f : 0.12f));
+    g.fillRoundedRectangle(frame, 3.0f);
+    g.setColour(juce::Colours::white.withAlpha(0.4f));
+    g.drawRoundedRectangle(frame, 3.0f, 1.0f);
+}
+
+//==============================================================================
+KeyMap::Key KeyMap::keyUnder(juce::Point<float> p) const
+{
+    if (!keyboard.contains(p)) return {};
+    const float at = keyAt(p.x), top = keyboard.getY();
+    int note = (int)std::floor(at);
+    float height = keyboard.getHeight();
+    if (note >= 0 && note < 128 && isBlack(note) && p.y < keyArea(note).getBottom()) height = keyArea(note).getHeight();
+    else
+    {
+        constexpr int whites[] { 0, 2, 4, 5, 7, 9, 11 };
+        const int octave = (int)std::floor(at / 12.0f) * 12;
+        note = octave + whites[juce::jlimit(0, 6, (int)((at - (float)octave) / 12.0f * 7.0f))];
+    }
+    if (note < 0 || note > 127) return {};
+    return { note, juce::jlimit(1, 127, juce::roundToInt(30.0f + 97.0f * (p.y - top) / height)) };
+}
+
+std::vector<int> KeyMap::soundsUnder(juce::Point<float> p) const
+{
+    std::vector<int> found;
+    if (!plot.contains(p)) return found;
+    for (const bool selected : { true, false })
+        for (int i = Processor::numSlots; --i >= 0;)
+            if (const auto& l = looks[(size_t)i]; l.sample && l.selected == selected && boxOf(l).contains(p)) found.push_back(i);
+    return found;
+}
+
+void KeyMap::showLabel(const juce::String& text, juce::Point<float> p)
+{
+    juce::Rectangle<int> area;
+    if (text.isNotEmpty())
+    {
+        const int width = juce::jmin(getWidth() - 8, (int)std::ceil(widthsOf(false).of(text)) + 18);
+        area = { juce::jlimit(4, juce::jmax(4, getWidth() - width - 4), (int)p.x + 14), juce::jlimit(4, juce::jmax(4, getHeight() - 28), (int)p.y - 34), width, 24 };
+    }
+    if (text == label && area == labelArea) return;
+    repaint(labelArea);
+    label = text; labelArea = area;
+    repaint(labelArea);
+}
+
+void KeyMap::hover(juce::Point<float> p)
+{
+    const auto key = keyUnder(p);
+    const auto found = soundsUnder(p);
+    juce::String names;
+    if (p.y >= overview.getY() - 1.0f)
+    {
+        hint = "All 128 keys: drag to scroll, double-click to show all zones";
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+    }
+    else if (key.note >= 0)
+    {
+        hint = noteName(key.note) + ": click to play, lower on the key is louder. Right-drag to scroll";
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+    else
+    {
+        hint = found.size() > 1 ? "Click to select, click again for the sound below" : found.empty() ? "Wheel to zoom, right-drag to scroll" : "Click to select, right-drag to scroll";
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        // Name what the zone itself has no room for.
+        if (!found.empty() && (found.size() > 1 || boxOf(looks[(size_t)found.front()]).getWidth() < wideZone))
+        {
+            juce::StringArray list;
+            for (const int i : found) list.add(pictures[(size_t)i].name);
+            if (list.size() > 6) { const int more = list.size() - 5; list.removeRange(5, more); list.add(juce::String(more) + " more"); }
+            names = list.joinIntoString("  +  ");
+        }
+    }
+    showLabel(names, p);
+}
+
+void KeyMap::play(Key key)
+{
+    if (key.note < 0 || key.note == playing) return; // between keys the last one keeps sounding
+    playing = key.note;
+    processor.keyboardRequest.store(1 + key.note * 128 + key.velocity);
+}
+
+void KeyMap::release()
+{
+    if (playing < 0) return;
+    playing = -1;
+    processor.keyboardRequest.store(0);
+}
+
+//==============================================================================
+void KeyMap::mouseMove(const juce::MouseEvent& e) { hover(e.position); }
+
+void KeyMap::mouseExit(const juce::MouseEvent&) { showLabel({}, {}); }
+
+void KeyMap::mouseDown(const juce::MouseEvent& e)
+{
+    moved = false;
+    gesture = Gesture::none;
+    viewAtStart = view().start;
+    showLabel({}, {});
+    if (e.mods.isRightButtonDown() || e.mods.isMiddleButtonDown()) { gesture = Gesture::scroll; return; }
+    if (e.position.y >= overview.getY() - 1.0f)
+    {
+        gesture = Gesture::overview;
+        const float key = (e.position.x - plot.getX()) * 128.0f / plot.getWidth();
+        if (key < painted.start || key > painted.start + painted.span) setView({ key - painted.span / 2.0f, painted.span });
+        viewAtStart = view().start;
+        return;
+    }
+    if (const auto key = keyUnder(e.position); key.note >= 0) { gesture = Gesture::play; play(key); return; }
+    if (!plot.contains(e.position)) return;
+    gesture = Gesture::click;
+    const auto found = soundsUnder(e.position);
+    wasSelected = !found.empty() && sounds.isSelected(found.front());
+    if (!found.empty() && (!wasSelected || e.mods.isCtrlDown() || e.mods.isShiftDown()))
+        sounds.click(found.front(), e.mods.isCtrlDown(), e.mods.isShiftDown(), sounds.all());
+    update();
+}
+
+void KeyMap::mouseDrag(const juce::MouseEvent& e)
+{
+    if (gesture == Gesture::play) { play(keyUnder(e.position)); return; }
+    // A click with the right button opens the menu, so it has to survive a small movement.
+    const float threshold = gesture == Gesture::overview || e.mods.isMiddleButtonDown() ? 1.0f : 4.0f;
+    if (!moved && e.getOffsetFromDragStart().toFloat().getDistanceFromOrigin() < threshold) return;
+    moved = true;
+    if (gesture != Gesture::scroll && gesture != Gesture::overview) return;
+    setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+    const float distance = e.position.x - e.mouseDownPosition.x;
+    // The host is told once, at the end.
+    setView({ viewAtStart + distance * (gesture == Gesture::overview ? 128.0f : -painted.span) / plot.getWidth(), painted.span }, false);
+}
+
+void KeyMap::mouseUp(const juce::MouseEvent& e)
+{
+    const auto finished = std::exchange(gesture, Gesture::none);
+    if (finished == Gesture::play) release();
+    else if (finished == Gesture::scroll || finished == Gesture::overview)
+    {
+        if (moved) { processor.notifyStateChanged(); repaint(overview.getSmallestIntegerContainer()); }
+        else if (e.mods.isRightButtonDown()) showMenu();
+    }
+    else if (finished == Gesture::click && !moved && !e.mods.isCtrlDown() && !e.mods.isShiftDown())
+    {
+        auto found = soundsUnder(e.position);
+        if (found.empty()) sounds.select({});
+        else if (wasSelected)
+        {
+            // One of several selected sounds becomes the only one; otherwise go on to the sound below.
+            const int current = found.front();
+            std::sort(found.begin(), found.end(), std::greater<int>());
+            const auto it = std::find(found.begin(), found.end(), current);
+            const int next = sounds.selected().count() > 1 ? current : std::next(it) == found.end() ? found.front() : *std::next(it);
+            sounds.click(next, false, false, sounds.all());
+        }
+        update();
+    }
+    moved = false;
+    hover(e.position);
+}
+
+void KeyMap::mouseDoubleClick(const juce::MouseEvent& e)
+{
+    if (e.mods.isLeftButtonDown() && e.position.y >= overview.getY() - 1.0f) showAll();
+}
+
+void KeyMap::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (gesture != Gesture::none || plot.getWidth() < 1.0f) return;
+    const auto v = view();
+    if (e.mods.isShiftDown() || std::abs(wheel.deltaX) > std::abs(wheel.deltaY))
+        setView({ v.start - (juce::approximatelyEqual(wheel.deltaX, 0.0f) ? wheel.deltaY : wheel.deltaX) * v.span * 0.5f, v.span });
+    else
+        zoom(std::pow(2.0f, -wheel.deltaY), juce::jlimit(0.0f, 1.0f, (e.position.x - plot.getX()) / plot.getWidth()));
+    hover(e.position);
+}
+
+void KeyMap::showMenu()
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&getLookAndFeel());
+    menu.addItem(1, "Show all zones");
+    menu.addItem(2, "Show the whole keyboard");
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(), [safe = SafePointer<KeyMap>(this)](int result)
+    {
+        if (safe == nullptr) return;
+        if (result == 1) safe->showAll();
+        if (result == 2) safe->setView({ 0.0f, 128.0f });
+    });
+}
+}

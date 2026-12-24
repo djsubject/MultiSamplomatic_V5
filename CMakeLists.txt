@@ -35,6 +35,8 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ReaperPitchShift.h
     Source/ui/Controls.cpp
     Source/ui/Controls.h
+    Source/ui/KeyMap.cpp
+    Source/ui/KeyMap.h
     Source/ui/MainView.cpp
     Source/ui/MainView.h
     Source/ui/PluginWindow.cpp

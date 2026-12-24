@@ -16,6 +16,7 @@ Final package smoke test pending. Use project copies and retain Alpha 8 as fallb
 - [ ] Move portable folder, make originals unavailable, reload and verify sound/settings.
 - [ ] Test Compact/Classic and Windows REAPER bridge import.
 - [ ] Switch between the classic and the new window; verify that the project is unchanged and that size and scale are remembered.
+- [ ] In the new window, compare the key map with the classic mapping panel; play the keyboard by dragging, then scroll with the right button, the middle button and the overview, and verify that scrolling plays nothing.
 
 - [ ] Verify independent loops, WAV loop import and zero snap.
 - [ ] Verify choke, all RR modes, mute/solo and audition.

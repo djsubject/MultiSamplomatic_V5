@@ -1,6 +1,5 @@
 #pragma once
-#include "Controls.h"
-#include "../PluginProcessor.h"
+#include "KeyMap.h"
 
 namespace ui
 {
@@ -46,6 +45,8 @@ private:
     FlatButton undoButton { "Undo", FlatButton::Style::plain, FlatButton::Icon::undo };
     FlatButton redoButton { "Redo", FlatButton::Style::plain, FlatButton::Icon::redo };
     FlatButton mapButton { "Map", FlatButton::Style::segment }, mixerButton { "Mixer", FlatButton::Style::segment }, liveButton { "Live", FlatButton::Style::segment };
+    Sounds sounds { processor };
+    KeyMap keyMap { processor, sounds };
     Placeholder placeholder;
     FlatButton pitchButton { "Pitch mode" }, followButton { "Follow keys" }, sizeButton { "Size" };
     ValueSlider masterBar { "Master level", ValueSlider::Style::bar, 0.0, 100.0, 0.1, 100.0 };

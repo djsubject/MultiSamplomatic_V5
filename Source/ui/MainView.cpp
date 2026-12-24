@@ -32,12 +32,11 @@ namespace
 MainView::Placeholder::Placeholder()
 {
     addAndMakeVisible(classic);
-    setPage(Page::map);
 }
 
 void MainView::Placeholder::setPage(Page p)
 {
-    heading = p == Page::map ? "The key map will be here" : p == Page::mixer ? "The mixer will be here" : "The live view will be here";
+    heading = p == Page::mixer ? "The mixer will be here" : "The live view will be here";
     details = "This window is a preview. Until it is finished, edit sounds in the classic window.";
     repaint();
 }
@@ -82,7 +81,7 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     masterPan.setTooltip("Master pan (CC 10). Double-click to type");
     pitchButton.showArrow();
     pitchButton.setTextColour(colours::text);
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &placeholder,
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &keyMap, &placeholder,
                                                                        &pitchButton, &followButton, &sizeButton, &masterBar, &masterValue, &masterPan })
         addAndMakeVisible(c);
 
@@ -139,10 +138,13 @@ void MainView::showPage(Page p)
     mixerButton.setToggleState(p == Page::mixer, juce::dontSendNotification);
     liveButton.setToggleState(p == Page::live, juce::dontSendNotification);
     placeholder.setPage(p);
+    placeholder.setVisible(p != Page::map);
+    keyMap.setVisible(p == Page::map);
 }
 
 void MainView::undoOrRedo(bool redo)
 {
+    sounds.endDrag(); // or the drag would go on from values that are no longer there
     if (redo) processor.redo(); else processor.undo();
     refresh();
 }
@@ -167,6 +169,8 @@ void MainView::refresh()
     masterBar.show(100.0 * processor.masterVolume.load());
     masterValue.show(100.0 * processor.masterVolume.load());
     masterPan.show(100.0 * processor.masterPan.load());
+    sounds.prune();
+    if (page == Page::map) keyMap.update();
     if (processor.getPitchMode() != shownPitchMode || processor.getActivePitchMode() != shownActivePitchMode)
     {
         shownPitchMode = processor.getPitchMode();
@@ -210,6 +214,7 @@ void MainView::resized()
     auto top = area.removeFromTop(topHeight).reduced(12, 0);
     auto bottom = area.removeFromBottom(bottomHeight).withTrimmedTop(1);
     placeholder.setBounds(area);
+    keyMap.setBounds(area);
 
     const auto place = [](juce::Rectangle<int>& row, juce::Component& c, int width, int height, bool fromRight = false)
     {

@@ -46,9 +46,11 @@ The REAPER Lua bridge currently uses Windows AppData paths and is not supported 
 
 ![Classic layout](docs/screenshots/classic.png)
 
-![Overlapping velocity layers](docs/screenshots/velocity-layers.png)
+![PITCH MODE menu with REAPER's pitch shifters](docs/screenshots/pitch-mode.png)
 
-![Loop crossfade control](docs/screenshots/loop-crossfade.png)
+![Velocity layers sharing one key zone](docs/screenshots/velocity-layers.png)
+
+![Loop markers and crossfade control](docs/screenshots/loop-crossfade.png)
 
 See the [V5.1 feature guide](docs/V5.1_FEATURE_GUIDE.md) for new controls and changes since the illustrated manual.
 

@@ -13,6 +13,7 @@ public:
     KeyMap(Processor&, Sounds&);
     ~KeyMap() override { release(); }
     void update(); // call regularly: repaints only what changed since the last call
+    void setStage(bool); // for the live page: plays and scrolls, but selects and changes nothing
     void showAll();
     bool isPlaying() const { return playing >= 0; } // a key is held with the mouse
     bool cancelGesture(); // Esc: undoes the zone drag or selection frame in progress
@@ -80,6 +81,7 @@ private:
     void showLabel(const juce::String&, juce::Point<float>);
     void play(Key);
     void release();
+    void stopGestures();
     void showMenu(juce::Point<float>);
     void showChanges();
 
@@ -97,6 +99,8 @@ private:
 
     Processor& processor;
     Sounds& sounds;
+    bool stage = false;
+    float textSize = 12.0f; // of the names on zones
 
     // What the last painted picture shows.
     std::array<Look, (size_t)Processor::numSlots> looks;

@@ -26,6 +26,7 @@ Final package smoke test pending. Use project copies and retain Alpha 8 as fallb
 - [ ] In the new window, import several REAPER items with the listener running, without it, and with nothing selected; import from the script itself as well.
 - [ ] In the new window, save, change and open kits, undo opening, export with samples and open the moved folder; locate missing files from a folder and one by one, and replace the file of a sound.
 - [ ] In the new window, open the Mixer with a large kit: scroll with the wheel over the bars and verify that no value changes; drag, type and reset values of one and of several sounds, turn the wheel while a bar is held, choose outputs, groups and the round robin order, and verify one undo per change and the same values on the map and in the classic window.
+- [ ] In the new window, open the Live page and play with the sustain pedal: verify the voices, the pedal and the last sound. Press Stop all notes with held keys, pedal notes, a loop, a one-shot sound and a long release, in Classic and in a REAPER pitch mode; verify silence without a click and that the next notes play. Click, drag, right-click and press Delete and Ctrl+Z on this page; verify that the kit does not change.
 
 - [ ] Verify independent loops, WAV loop import and zero snap.
 - [ ] Verify choke, all RR modes, mute/solo and audition.

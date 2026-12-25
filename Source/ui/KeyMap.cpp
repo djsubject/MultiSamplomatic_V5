@@ -11,7 +11,7 @@ namespace ui
 namespace
 {
     constexpr float overviewHeight = 14.0f, narrowestView = 4.0f;
-    constexpr float textSize = 12.0f, smallText = 11.0f, wideZone = 58.0f;
+    constexpr float labelSize = 12.0f, smallText = 11.0f, wideZone = 58.0f;
     const juce::Colour zoneFill { 0x387f9cc4 }, zoneLine { 0x888aa6cd }, zoneText { 0xffd5dce6 }, missingText { 0xffffb4ad };
     const juce::Colour whiteKey { 0xffdfe3e7 }, blackKey { 0xff20252b }, whiteInZone { 0xffbfe9e2 }, blackInZone { 0xff2c6e64 }, rootDot { 0xff0d8f7c };
 
@@ -104,6 +104,18 @@ void KeyMap::refreshPicture(int slot, const std::shared_ptr<const Processor::Sam
 }
 
 // Notes, automation, undo and the classic window change things without telling this view.
+void KeyMap::setStage(bool on)
+{
+    if (std::exchange(stage, on) == on) return;
+    stopGestures();
+    textSize = on ? 15.0f : 12.0f;
+    showLabel({}, {});
+    if (!isVisible()) return;
+    showChanges();
+    layOut();
+    repaint();
+}
+
 void KeyMap::update()
 {
     scrollWhileEditing();
@@ -116,6 +128,7 @@ void KeyMap::showChanges()
     SlotSet nowSounding;
     KeySet nowHeld;
     bool soloed = false;
+    const int nowFocus = stage ? -1 : sounds.focused();
     for (int i = 0; i < Processor::numSlots; ++i)
     {
         const auto& s = processor.getSlot(i);
@@ -123,7 +136,7 @@ void KeyMap::showChanges()
         if (!sample) continue;
         refreshPicture(i, sample);
         now[(size_t)i] = { sample.get(), s.lowKey.load(), s.highKey.load(), s.midiNote.load(), s.lowVelocity.load(), s.highVelocity.load(),
-                           sounds.isSelected(i), sample->audio.getNumSamples() == 0, s.muted.load() || !sounds.isFound(i) };
+                           !stage && sounds.isSelected(i), sample->audio.getNumSamples() == 0, s.muted.load() || !(stage || sounds.isFound(i)) };
         nowSounding[(size_t)i] = processor.activeSlotVoices[(size_t)i].load();
         soloed = soloed || s.soloed.load();
     }
@@ -134,7 +147,7 @@ void KeyMap::showChanges()
         nowHeld[(size_t)n] = processor.heldMidiKeys[(size_t)n].load() != 0 || processor.heldKeyboardNote.load() == n;
 
     const auto v = view();
-    const bool changed = now != looks || !(v == painted) || focus != sounds.focused();
+    const bool changed = now != looks || !(v == painted) || focus != nowFocus;
     const auto keys = nowHeld ^ heldKeys;
     const auto slots = nowSounding ^ sounding;
     heldKeys = nowHeld;
@@ -142,7 +155,7 @@ void KeyMap::showChanges()
     if (changed)
     {
         const auto before = std::exchange(looks, now);
-        const int focusBefore = std::exchange(focus, sounds.focused());
+        const int focusBefore = std::exchange(focus, nowFocus);
         const bool sameView = v == std::exchange(painted, v);
         layOut();
         // While playing with MIDI follow, only the selection changes, many times a second.
@@ -171,8 +184,9 @@ void KeyMap::showChanges()
         if (slots.any()) for (const auto& z : zones) if ((z.stacked & slots).any()) repaint(z.box.getSmallestIntegerContainer());
     }
 
-    add.setVisible(!drop && std::none_of(looks.begin(), looks.end(), [](const Look& l) { return l.sample != nullptr; }));
-    const bool buttons = !drop && !add.isVisible() && (isMouseOver(true) || !(v == fitted()));
+    const bool empty = std::none_of(looks.begin(), looks.end(), [](const Look& l) { return l.sample != nullptr; });
+    add.setVisible(!drop && !stage && empty);
+    const bool buttons = !drop && !empty && (isMouseOver(true) || !(v == fitted()));
     for (auto* b : { &zoomOut, &all, &zoomIn }) b->setVisible(buttons);
 }
 
@@ -227,7 +241,7 @@ juce::Rectangle<float> KeyMap::boxOf(const Look& l) const
 void KeyMap::placeText(Zone& z) const
 {
     const bool bold = looks[(size_t)z.slot].selected;
-    const auto width = [bold](const juce::String& text) { return textWidth(text, textSize, bold); };
+    const auto width = [this, bold](const juce::String& text) { return textWidth(text, textSize, bold); };
     auto name = pictures[(size_t)z.slot].name;
     if (z.stacked.count() > 1) name << "  " << juce::String::charToString(0x00d7) << (int)z.stacked.count();
     const float w = z.box.getWidth() - 2.0f, h = z.box.getHeight() - 2.0f;
@@ -268,7 +282,7 @@ void KeyMap::paint(juce::Graphics& g)
         g.setColour(colours::strong);
         g.fillRoundedRectangle(labelArea.toFloat(), 5.0f);
         g.setColour(colours::text);
-        g.setFont(font(textSize));
+        g.setFont(font(labelSize));
         g.drawText(label, labelArea.reduced(8, 0), juce::Justification::centredLeft, true);
     }
 }
@@ -297,9 +311,9 @@ void KeyMap::paintZones(juce::Graphics& g) const
         if (drop) return;
         auto area = plot.withSizeKeepingCentre(plot.getWidth() - 16.0f, 68.0f).translated(0.0f, -20.0f);
         g.setColour(colours::text); g.setFont(font(20.0f, true));
-        g.drawText("Drop samples here", area.removeFromTop(30.0f), juce::Justification::centred, true);
+        g.drawText(stage ? "No sounds" : "Drop samples here", area.removeFromTop(30.0f), juce::Justification::centred, true);
         g.setColour(colours::textSoft); g.setFont(font(13.0f));
-        g.drawFittedText("The height at which you drop decides: by note, velocity layers, spread over keys, or one key each.",
+        g.drawFittedText(stage ? "Open a kit, or add sounds on the Map page." : "The height at which you drop decides: by note, velocity layers, spread over keys, or one key each.",
                          area.toNearestInt(), juce::Justification::centredTop, 2, 1.0f);
         return;
     }
@@ -605,7 +619,7 @@ void KeyMap::showLabel(const juce::String& text, juce::Point<float> p)
     juce::Rectangle<int> area;
     if (text.isNotEmpty())
     {
-        const int width = juce::jmin(getWidth() - 8, (int)std::ceil(textWidth(text, textSize)) + 18);
+        const int width = juce::jmin(getWidth() - 8, (int)std::ceil(textWidth(text, labelSize)) + 18);
         area = { juce::jlimit(4, juce::jmax(4, getWidth() - width - 4), (int)p.x + 14), juce::jlimit(4, juce::jmax(4, getHeight() - 28), (int)p.y - 34), width, 24 };
     }
     if (text == label && area == labelArea) return;
@@ -628,6 +642,11 @@ void KeyMap::hover(juce::Point<float> p)
     {
         hint = noteName(key.note) + ": click to play, lower on the key is louder. Right-drag to scroll";
         setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    }
+    else if (stage)
+    {
+        hint = "Wheel to zoom, right-drag to scroll";
+        setMouseCursor(juce::MouseCursor::NormalCursor);
     }
     else
     {
@@ -685,7 +704,7 @@ void KeyMap::mouseDown(const juce::MouseEvent& e)
         return;
     }
     if (const auto key = keyUnder(e.position); key.note >= 0) { gesture = Gesture::play; play(key); return; }
-    if (!plot.contains(e.position)) return;
+    if (stage || !plot.contains(e.position)) return;
     const auto found = soundsUnder(e.position);
     if (found.empty())
     {
@@ -737,7 +756,7 @@ void KeyMap::mouseUp(const juce::MouseEvent& e)
     else if (finished == Gesture::scroll || finished == Gesture::overview)
     {
         if (moved) { processor.notifyStateChanged(); repaint(overview.getSmallestIntegerContainer()); }
-        else if (e.mods.isRightButtonDown()) { moved = false; showMenu(e.position); return; }
+        else if (!stage && e.mods.isRightButtonDown()) { moved = false; showMenu(e.position); return; }
     }
     else if (finished == Gesture::edit)
     {
@@ -862,7 +881,11 @@ bool KeyMap::cancelGesture()
 
 void KeyMap::visibilityChanged()
 {
-    if (isVisible()) return;
+    if (!isVisible()) stopGestures();
+}
+
+void KeyMap::stopGestures()
+{
     release();
     if (gesture == Gesture::edit) sounds.endDrag();
     gesture = Gesture::none;

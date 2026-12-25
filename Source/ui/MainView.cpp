@@ -5,7 +5,7 @@ namespace ui
 {
 namespace
 {
-    constexpr int topHeight = 48, bottomHeight = 36;
+    constexpr int topHeight = 48, bottomHeight = 36, liveBottomHeight = 56;
     constexpr int framesPerSecond = 20;
     constexpr int narrowWindow = 900, mediumWindow = 1040; // below this the list is hidden, or narrower
 
@@ -18,26 +18,6 @@ namespace
         label.setMinimumHorizontalScale(1.0f);
         label.setInterceptsMouseClicks(false, false);
     }
-}
-
-MainView::Placeholder::Placeholder()
-{
-    addAndMakeVisible(classic);
-}
-
-void MainView::Placeholder::resized()
-{
-    classic.setBounds(getLocalBounds().withSizeKeepingCentre(classic.idealWidth(), 30).translated(0, 48));
-}
-
-void MainView::Placeholder::paint(juce::Graphics& g)
-{
-    g.fillAll(colours::well);
-    auto area = getLocalBounds().withSizeKeepingCentre(getWidth() - 32, 60).translated(0, -16);
-    g.setColour(colours::text); g.setFont(font(20.0f, true));
-    g.drawText("The live view will be here", area.removeFromTop(32), juce::Justification::centred, true);
-    g.setColour(colours::textSoft); g.setFont(font(13.0f));
-    g.drawText("This window is a preview. Until it is finished, use the map or the classic window.", area.removeFromTop(24), juce::Justification::centred, true);
 }
 
 MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAndFeel) : processor(p), theme(lookAndFeel)
@@ -71,7 +51,7 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     kitButton.showArrow();
     missingButton.setTooltip("Choose a folder to look for the files that have moved");
     missingButton.setTextColour(colours::red);
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &kitButton, &addButton, &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &keyMap, &panel, &soundList, &placeholder,
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &kitButton, &addButton, &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &keyMap, &panel, &soundList, &liveBar, &playing,
                                                                        &pitchButton, &followButton, &sizeButton, &masterBar, &masterValue, &masterPan })
         addAndMakeVisible(c);
     addChildComponent(strip);
@@ -82,7 +62,6 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     mapButton.onClick = [this] { showPage(Page::map); };
     mixerButton.onClick = [this] { showPage(Page::mixer); };
     liveButton.onClick = [this] { showPage(Page::live); };
-    placeholder.classic.onClick = [this] { if (onClassicWindow) onClassicWindow(); };
     sizeButton.onClick = [this] { if (onSizeMenu) onSizeMenu(sizeButton); };
     pitchButton.onClick = [this] { showPitchModeMenu(processor, pitchButton, [this] { refresh(); }, &theme); };
     followButton.onClick = [this]
@@ -128,9 +107,8 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     soundList.onChange = [this] { refresh(); };
     panel.onFold = [this] { resized(); };
 
-    showPage(Page::map);
     shownPitchMode = processor.getPitchMode() - 1; // forces the first text
-    refresh();
+    showPage(Page::map);
     startTimerHz(framesPerSecond);
 }
 
@@ -141,11 +119,17 @@ void MainView::showPage(Page p)
     mapButton.setToggleState(p == Page::map, juce::dontSendNotification);
     mixerButton.setToggleState(p == Page::mixer, juce::dontSendNotification);
     liveButton.setToggleState(p == Page::live, juce::dontSendNotification);
-    placeholder.setVisible(p == Page::live);
+    const bool live = p == Page::live;
+    liveBar.setVisible(live);
+    keyMap.setStage(live);
+    for (auto* b : { &pitchButton, &sizeButton }) b->setTextSize(live ? 15.0f : 13.0f);
+    for (auto* l : { &pitchLabel, &masterLabel }) l->setFont(font(live ? 15.0f : 13.0f));
+    for (auto* v : { &masterBar, &masterValue, &masterPan }) v->setLarge(live);
     soundList.showValue({}, false); // these belong to the panel
     soundList.showMixer(p == Page::mixer);
     panel.setVisible(p == Page::map);
     resized();
+    refresh(); // hidden views were not kept up to date
 }
 
 void MainView::undoOrRedo(bool redo)
@@ -202,12 +186,13 @@ bool MainView::keyPressed(const juce::KeyPress& key)
     const auto mods = key.getModifiers();
     if (mods.isCtrlDown() && !mods.isAltDown() && (key.getKeyCode() == 'Z' || key.getKeyCode() == 'z'))
     {
-        undoOrRedo(mods.isShiftDown()); // consumed even with nothing to undo, so that the host does not undo instead
+        // Consumed even with nothing to undo, so that the host does not undo instead.
+        if (page != Page::live) undoOrRedo(mods.isShiftDown());
         return true;
     }
     if (key == juce::KeyPress::escapeKey) return keyMap.cancelGesture() || panel.cancelGesture() || soundList.cancelGesture();
+    if (page == Page::live) return false; // nothing changes by accident
     if (key == juce::KeyPress::deleteKey && (keyMap.isVisible() || page == Page::mixer)) { sounds.remove(sounds.selected()); refresh(); return true; }
-    if (page == Page::live) return false;
     const bool commandOnly = mods.isCtrlDown() && !mods.isAltDown() && !mods.isShiftDown();
     if (commandOnly && (key.getKeyCode() == 'A' || key.getKeyCode() == 'a')) { sounds.select(sounds.found()); refresh(); return true; }
     if (commandOnly && (key.getKeyCode() == 'F' || key.getKeyCode() == 'f') && soundList.isVisible()) { soundList.startSearch(); return true; }
@@ -250,6 +235,8 @@ void MainView::refresh()
     if (page == Page::map) { panel.update(); showValueInList(); }
     if (soundList.isVisible()) soundList.update(); // first, because its search dims zones on the map
     if (keyMap.isVisible()) keyMap.update();
+    if (page == Page::live) liveBar.update();
+    if (playing.isVisible()) playing.update();
     if (processor.getPitchMode() != shownPitchMode || processor.getActivePitchMode() != shownActivePitchMode)
     {
         shownPitchMode = processor.getPitchMode();
@@ -301,24 +288,25 @@ void MainView::paint(juce::Graphics& g)
 {
     g.fillAll(colours::base);
     g.setColour(juce::Colours::black);
-    g.fillRect(0, getHeight() - bottomHeight, getWidth(), 1);
+    g.fillRect(0, getHeight() - (page == Page::live ? liveBottomHeight : bottomHeight), getWidth(), 1);
     g.setColour(colours::well);
     g.fillRoundedRectangle(pagesArea.toFloat(), 7.0f);
 }
 
 void MainView::resized()
 {
+    const bool live = page == Page::live;
     auto area = getLocalBounds();
     auto top = area.removeFromTop(topHeight).reduced(12, 0);
-    auto bottom = area.removeFromBottom(bottomHeight).withTrimmedTop(1);
+    auto bottom = area.removeFromBottom(live ? liveBottomHeight : bottomHeight).withTrimmedTop(1);
+    if (live) liveBar.setBounds(area.removeFromTop(LiveBar::height));
     strip.setBounds(area.withTop(area.getBottom() - Strip::height)); // on the map page, above the panel
-    placeholder.setBounds(strip.isOpen() ? area.withTrimmedBottom(Strip::height) : area);
-    keyMap.setVisible(page == Page::map && !panel.isEnlarged());
-    soundList.setVisible(page == Page::mixer || (keyMap.isVisible() && getWidth() >= narrowWindow));
-    if (page == Page::mixer) soundList.setBounds(placeholder.getBounds());
+    if (page != Page::map && strip.isOpen()) area.removeFromBottom(Strip::height);
+    keyMap.setVisible(live || (page == Page::map && !panel.isEnlarged()));
+    soundList.setVisible(page == Page::mixer || (page == Page::map && keyMap.isVisible() && getWidth() >= narrowWindow));
+    if (page == Page::mixer) soundList.setBounds(area);
     else if (soundList.isVisible()) soundList.setBounds(area.removeFromLeft(getWidth() < mediumWindow ? 190 : 232));
-    const int panelHeight = panel.idealHeight(getHeight());
-    panel.setBounds(panel.isEnlarged() ? area : area.removeFromBottom(panelHeight));
+    if (page == Page::map) panel.setBounds(panel.isEnlarged() ? area : area.removeFromBottom(panel.idealHeight(getHeight())));
     if (page == Page::map && strip.isOpen())
     {
         if (panel.isEnlarged()) panel.setBounds(panel.getBounds().withTrimmedBottom(Strip::height));
@@ -340,13 +328,13 @@ void MainView::resized()
     for (auto* b : pages) b->setBounds(inner.removeFromLeft(b->idealWidth()));
 
     // A long kit name gives way to everything else.
-    missingButton.setVisible(kits.missing() > 0 && page != Page::live);
+    missingButton.setVisible(kits.missing() > 0);
     const int missingWidth = missingButton.isVisible() ? missingButton.idealWidth() + 4 : 0;
     top = top.withLeft(4); // the text of the name starts at the edge, not its button
-    const int roomForName = pagesArea.getX() - 12 - top.getX() - missingWidth - 12 - undoButton.idealWidth() - 4 - redoButton.idealWidth();
+    const int roomForName = pagesArea.getX() - 12 - top.getX() - missingWidth - (live ? 0 : 12 + undoButton.idealWidth() + 4 + redoButton.idealWidth());
     place(top, kitButton, juce::jlimit(60, juce::jmax(60, juce::jmin(320, roomForName)), kitButton.idealWidth()), 32);
     if (missingButton.isVisible()) { top.removeFromLeft(4); place(top, missingButton, missingWidth - 4, 28); }
-    addButton.setVisible(page != Page::live);
+    for (auto* b : { &addButton, &undoButton, &redoButton, &followButton }) b->setVisible(!live);
     place(top, addButton, addButton.idealWidth(), 30, true);
     top.removeFromLeft(12);
     place(top, undoButton, undoButton.idealWidth(), 28);
@@ -357,18 +345,20 @@ void MainView::resized()
     bottom.removeFromLeft(12); bottom.removeFromRight(20);
     place(bottom, sizeButton, sizeButton.idealWidth(), 28, true);
     bottom.removeFromRight(8);
-    place(bottom, masterPan, 52, 22, true);
+    place(bottom, masterPan, live ? 60 : 52, live ? 28 : 22, true);
     bottom.removeFromRight(4);
-    place(bottom, masterValue, 48, 22, true);
+    place(bottom, masterValue, live ? 56 : 48, live ? 28 : 22, true);
     bottom.removeFromRight(8);
-    place(bottom, masterBar, 96, 20, true);
+    place(bottom, masterBar, live ? 220 : 96, live ? 32 : 20, true);
     bottom.removeFromRight(8);
     place(bottom, masterLabel, labelWidth(masterLabel), 20, true);
     bottom.removeFromRight(12);
+    playing.setVisible(!live && getWidth() >= narrowWindow);
+    if (playing.isVisible()) { place(bottom, playing, playing.idealWidth(), 20, true); bottom.removeFromRight(12); }
 
     place(bottom, pitchLabel, labelWidth(pitchLabel), 20);
     bottom.removeFromLeft(4);
-    const int followWidth = followButton.idealWidth();
+    const int followWidth = live ? 0 : followButton.idealWidth();
     place(bottom, pitchButton, juce::jlimit(60, juce::jmax(60, bottom.getWidth() - followWidth - 8), pitchButton.idealWidth()), 28);
     bottom.removeFromLeft(8);
     place(bottom, followButton, followWidth, 28);

@@ -174,6 +174,11 @@ public:
     std::atomic<unsigned int> midiTriggerSerial { 0 };
     std::array<std::atomic<unsigned int>, numSlots> slotTriggerCount {}; // notes started by MIDI or the on-screen keyboard
     std::array<std::atomic<bool>, numSlots> activeSlotVoices {};
+    std::atomic<int> voiceCount { 0 };            // playing now, fading ones included
+    std::atomic<bool> sustainPedalDown { false }; // on any MIDI channel
+    // Fades out everything that sounds, whatever holds it. Safe to call from any thread: the audio
+    // thread does it at the start of its next block. Notes that arrive later play normally.
+    void stopAllNotes() noexcept { stopRequested.store(true); }
     // Number of visible lanes, including one spare empty lane (max 128).
     std::atomic<int> laneCount { 1 };
     std::atomic<bool> mappingOpen { false };
@@ -353,6 +358,7 @@ private:
     float smoothedMasterGain = 1.0f, smoothedMasterPan = 0.0f;
     double currentSampleRate = 44100.0;
     int ageCounter = 0;
+    std::atomic<bool> stopRequested { false };
     std::atomic<int> pendingAuditionSlot { -1 };
     std::atomic<int> heldAuditionSlot { -1 };
     std::array<std::atomic<int>, 16> pitchWheelValues; // 0..16383, centre 8192
@@ -371,6 +377,7 @@ private:
     static PlaybackRegion playbackRegion(const Voice& voice, const Slot& slot, const SampleData& sample);
     void releaseVoice(Voice& voice);
     void setSustainPedal(int midiChannel, bool down);
+    void forgetHeldNotes(); // keys, pedals, the on-screen keyboard and previews
     unsigned int sustainPedals = 0; // one bit per MIDI channel, audio thread only
     int lastKeyboardRequest = 0;
     void chokeVoices(unsigned int groups);

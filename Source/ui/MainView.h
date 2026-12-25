@@ -2,6 +2,7 @@
 #include "Adding.h"
 #include "KeyMap.h"
 #include "KitFiles.h"
+#include "Live.h"
 #include "ReaperImport.h"
 #include "SoundList.h"
 #include "SoundPanel.h"
@@ -14,7 +15,6 @@ class MainView final : public juce::Component, public juce::FileDragAndDropTarge
 public:
     explicit MainView(MultiSamplomaticAudioProcessor&, juce::LookAndFeel&);
     std::function<void(juce::Component& button)> onSizeMenu;
-    std::function<void()> onClassicWindow;
     void paint(juce::Graphics&) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress&) override;
@@ -25,16 +25,6 @@ public:
     void filesDropped(const juce::StringArray&, int x, int y) override;
 private:
     enum class Page { map, mixer, live };
-
-    // Holds the place of the page that is not built yet.
-    class Placeholder final : public juce::Component
-    {
-    public:
-        Placeholder();
-        void paint(juce::Graphics&) override;
-        void resized() override;
-        FlatButton classic { "Open the classic window", FlatButton::Style::solid };
-    };
 
     void timerCallback() override;
     void showPage(Page);
@@ -68,7 +58,8 @@ private:
     KitFiles kits { processor, sounds, strip };
     ReaperImport reaper { processor, sounds, adding, strip };
     FlatButton kitButton { "Kit", FlatButton::Style::title }, missingButton { "Missing files" };
-    Placeholder placeholder;
+    LiveBar liveBar { processor };
+    PlayingStatus playing { processor };
     FlatButton addButton { "Add sounds", FlatButton::Style::solid };
     FlatButton pitchButton { "Pitch mode" }, followButton { "Follow keys" }, sizeButton { "Size" };
     ValueSlider masterBar { "Master level", ValueSlider::Style::bar, 0.0, 100.0, 0.1, 100.0 };

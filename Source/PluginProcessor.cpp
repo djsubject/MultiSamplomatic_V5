@@ -546,6 +546,9 @@ void MultiSamplomaticAudioProcessor::prepareToPlay(double sampleRate, int)
     lastKeyboardRequest = 0;
     keyboardRequest.store(0);
     sustainPedals = 0;
+    voiceCount.store(0);
+    sustainPedalDown.store(false);
+    stopRequested.store(false);
     pendingAuditionSlot.store(-1);
     heldAuditionSlot.store(-1);
     updatePitchShifters();
@@ -1388,6 +1391,15 @@ void MultiSamplomaticAudioProcessor::readPitchShiftedFrame(Voice& voice, const S
     }
 }
 
+void MultiSamplomaticAudioProcessor::forgetHeldNotes()
+{
+    for (auto& key : heldMidiKeys) key.store(0);
+    keyboardRequest.store(0); lastKeyboardRequest = 0; heldKeyboardNote.store(-1);
+    // A host that stops playback may never send the pedal's release.
+    sustainPedals = 0;
+    pendingAuditionSlot.store(-1); heldAuditionSlot.store(-1);
+}
+
 void MultiSamplomaticAudioProcessor::handleMidiEvent(const juce::MidiMessageMetadata& event, bool& cancelAudition)
 {
     if (event.numBytes < 1 || event.numBytes > 3) return; // copying a SysEx message would allocate
@@ -1420,12 +1432,8 @@ void MultiSamplomaticAudioProcessor::handleMidiEvent(const juce::MidiMessageMeta
     }
     else if (message.isAllNotesOff() || message.isAllSoundOff())
     {
-        for (auto& key : heldMidiKeys) key.store(0);
-        keyboardRequest.store(0); lastKeyboardRequest = 0; heldKeyboardNote.store(-1);
+        forgetHeldNotes();
         cancelAudition = true;
-        // A host that stops playback may never send the pedal's release.
-        sustainPedals = 0;
-        pendingAuditionSlot.store(-1); heldAuditionSlot.store(-1);
         for (auto& v : voices) if (v.active) { v.stage = 4; v.releaseStep = v.envelope / (0.01f * (float)currentSampleRate); }
     }
     else if (message.isResetAllControllers())
@@ -1723,6 +1731,16 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
             v.terminationRemaining = v.terminationTotal = juce::jmax(2, (int)std::ceil(0.003 * currentSampleRate));
     for (auto& active : activeSlotVoices) active.store(false, std::memory_order_relaxed);
 
+    if (stopRequested.exchange(false))
+    {
+        forgetHeldNotes();
+        // Unlike a release, this fade also ends one-shot sounds. It is longer than the one for
+        // stolen voices, because here nothing new covers a click.
+        for (auto& v : voices)
+            if (v.active && v.terminationRemaining == 0)
+                v.terminationRemaining = v.terminationTotal = juce::jmax(2, (int)std::ceil(0.02 * currentSampleRate));
+    }
+
     // GUI audition requests are handed safely to the audio thread. The preview
     // uses the slot's normal trim, reverse, gain, pan, ADSR and output settings.
     const int auditionSlot = pendingAuditionSlot.exchange(-1);
@@ -1795,9 +1813,15 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
     for (; event != eventEnd; ++event)
         handleMidiEvent(*event, cancelAudition);
 
+    int count = 0;
     for (const auto& voice : voices)
         if (voice.active && voice.slot >= 0 && voice.slot < numSlots)
+        {
             activeSlotVoices[(size_t)voice.slot].store(true, std::memory_order_relaxed);
+            ++count;
+        }
+    voiceCount.store(count, std::memory_order_relaxed);
+    sustainPedalDown.store(sustainPedals != 0, std::memory_order_relaxed);
 }
 
 juce::AudioProcessorEditor* MultiSamplomaticAudioProcessor::createEditor()

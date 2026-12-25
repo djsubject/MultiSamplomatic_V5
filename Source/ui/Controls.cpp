@@ -64,7 +64,7 @@ FlatButton::FlatButton(const juce::String& name, Style s, Icon i) : juce::Button
 juce::Font FlatButton::labelFont() const
 {
     if (style == Style::title) return font(15.0f, true);
-    return font(13.0f, style == Style::solid || (style == Style::segment && getToggleState()));
+    return font(textSize, style == Style::solid || (style == Style::segment && getToggleState()));
 }
 
 int FlatButton::idealWidth() const
@@ -72,7 +72,7 @@ int FlatButton::idealWidth() const
     if (icon != Icon::none) return 32;
     const int padding = compact ? (arrow ? 12 : 18) : style == Style::segment ? 28 : style == Style::solid ? 24 : 16;
     // A segment becomes semi-bold when chosen: always leave room for that.
-    const auto widest = style == Style::segment ? font(13.0f, true) : labelFont();
+    const auto widest = style == Style::segment ? font(textSize, true) : labelFont();
     return juce::GlyphArrangement::getStringWidthInt(widest, getButtonText()) + padding + 1 + (arrow ? 20 : 0) + (style == Style::title ? 13 : 0);
 }
 
@@ -137,6 +137,11 @@ void ValueSlider::show(double value)
     if (!held && !typing.isOpen()) setValue(value, juce::dontSendNotification);
 }
 
+void ValueSlider::setLarge(bool on)
+{
+    if (std::exchange(large, on) != on) repaint();
+}
+
 void ValueSlider::valueChanged()
 {
     if (onEdit) onEdit(!held || !changed);
@@ -149,15 +154,16 @@ void ValueSlider::paint(juce::Graphics& g)
     if (style == Style::text)
     {
         if (isMouseOverOrDragging()) { g.setColour(colours::strong); g.fillRoundedRectangle(area, 4.0f); }
-        g.setColour(colours::text); g.setFont(font(13.0f));
+        g.setColour(colours::text); g.setFont(font(large ? 15.0f : 13.0f));
         g.drawText(getTextFromValue(getValue()), getLocalBounds(), juce::Justification::centred, false);
         return;
     }
-    const auto track = area.withSizeKeepingCentre(area.getWidth(), 4.0f);
-    g.setColour(colours::well); g.fillRoundedRectangle(track, 2.0f);
+    const auto track = area.withSizeKeepingCentre(area.getWidth(), large ? 8.0f : 4.0f);
+    const float corner = track.getHeight() / 2.0f;
+    g.setColour(colours::well); g.fillRoundedRectangle(track, corner);
     const auto proportion = (float)valueToProportionOfLength(getValue());
-    g.setColour(isMouseOverOrDragging() ? colours::text : colours::textDim);
-    g.fillRoundedRectangle(track.withWidth(track.getWidth() * proportion), 2.0f);
+    g.setColour(large ? colours::accent : isMouseOverOrDragging() ? colours::text : colours::textDim);
+    g.fillRoundedRectangle(track.withWidth(track.getWidth() * proportion), corner);
 }
 
 void ValueSlider::mouseDown(const juce::MouseEvent& e)

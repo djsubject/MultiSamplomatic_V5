@@ -48,7 +48,6 @@ void PluginWindow::open(bool useNewInterface)
     scale = (float)juce::jlimit(scales[0], std::end(scales)[-1], prefs.getIntValue("newScale", 100)) / 100.0f;
     view = std::make_unique<MainView>(sampler, theme);
     view->onSizeMenu = [this](juce::Component& button) { showSizeMenu(button); };
-    view->onClassicWindow = [this] { switchTo(false); };
     addAndMakeVisible(*view);
     setResizable(true, true);
     applySize(prefs.getIntValue("newWidth", sizes[2].width), prefs.getIntValue("newHeight", sizes[2].height));

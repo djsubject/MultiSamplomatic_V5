@@ -13,6 +13,7 @@ public:
     void setIcon(Icon i) { if (std::exchange(icon, i) != i) repaint(); }
     void showArrow() { arrow = true; } // the button opens a menu
     void setDot(bool shown) { if (std::exchange(dot, shown) != shown) repaint(); } // after the text of a title
+    void setTextSize(float size) { textSize = size; repaint(); }
     void setCompact() { compact = true; } // less room at the sides
     void setOnColours(juce::Colour back, juce::Colour front) { onBack = back; onText = front; } // a lamp, like M and S
     int idealWidth() const;
@@ -22,6 +23,7 @@ private:
     const Style style;
     Icon icon;
     bool arrow = false, compact = false, dot = false;
+    float textSize = 13.0f;
     juce::Colour onBack, onText;
     juce::Colour textColour = colours::textSoft;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FlatButton)
@@ -61,6 +63,7 @@ public:
     ValueSlider(const juce::String& name, Style, double low, double high, double interval, double resetValue);
     std::function<void(bool newGesture)> onEdit; // newGesture: the first change since the button went down
     void show(double value); // follows the processor unless the user is changing the value
+    void setLarge(bool); // for the stage
 
     void paint(juce::Graphics&) override;
     void mouseEnter(const juce::MouseEvent&) override { repaint(); }
@@ -77,7 +80,7 @@ private:
     static constexpr float fullRangePixels = 200.0f;
     const Style style;
     const double resetValue;
-    bool held = false, changed = false;
+    bool held = false, changed = false, large = false;
     double exact = 0.0; // before rounding to the interval, so that slow drags are not lost
     juce::Point<float> last;
     TypedText typing;

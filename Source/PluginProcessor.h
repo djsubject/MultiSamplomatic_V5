@@ -121,6 +121,15 @@ public:
     // Copies to the first empty slots, in one undo step. Returns the new slots in the same order,
     // or nothing if there is no room for all of them.
     std::vector<int> duplicateSlots(const std::vector<int>& sources);
+    struct NewSound
+    {
+        juce::File file;
+        int low = 60, root = 60, high = 60, bottom = 1, top = 127, rrGroup = 0;
+        double startSeconds = 0.0, endSeconds = 0.0; // the part to play, both zero = the whole file
+    };
+    // Fills the first empty slots, in one undo step. Returns them in the same order. If there is no room
+    // for all sounds, or one of the files cannot be read, nothing changes and the result is empty.
+    std::vector<int> addSounds(const std::vector<NewSound>& sounds, juce::File& unreadable);
     bool deleteSlots(const std::array<bool, numSlots>& remove);
     Slot& getSlot(int i) { return slots[(size_t) juce::jlimit(0, numSlots - 1, i)]; }
     const Slot& getSlot(int i) const { return slots[(size_t) juce::jlimit(0, numSlots - 1, i)]; }

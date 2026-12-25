@@ -1,5 +1,6 @@
 #pragma once
 #include "../PluginProcessor.h"
+#include "NoteMap.h"
 #include <bitset>
 #include <optional>
 #include <vector>
@@ -132,7 +133,13 @@ public:
     int robinOrder(int group) const; // 0..3: sequential, random, random without repeats, shuffle
     bool setRobinOrder(int group, int order);
 
-    bool canDuplicate(const SlotSet& targets) const; // there are 128 slots
+    int room() const { return Processor::numSlots - (int)all().count(); }
+    int freeRobin() const; // the first round robin group after those in use
+    // Adds and selects all of them, or changes nothing and tells which file cannot be read.
+    std::vector<int> add(const std::vector<Processor::NewSound>&, juce::File& unreadable);
+    notes::Zone zoneOf(int slot) const;
+    bool place(const std::vector<int>& slots, const std::vector<notes::Zone>&); // keeps the groups
+    bool canDuplicate(const SlotSet& targets) const;
     bool duplicate(const SlotSet& targets);          // selects the copies
     // Empties the slots. The other sounds stay in theirs, so they go on playing and keep their automation.
     bool remove(const SlotSet& targets);

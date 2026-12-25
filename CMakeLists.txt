@@ -33,8 +33,12 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/PluginEditor.h
     Source/ReaperPitchShift.cpp
     Source/ReaperPitchShift.h
+    Source/ui/Adding.cpp
+    Source/ui/Adding.h
     Source/ui/Controls.cpp
     Source/ui/Controls.h
+    Source/ui/Drop.cpp
+    Source/ui/Drop.h
     Source/ui/KeyMap.cpp
     Source/ui/KeyMap.h
     Source/ui/MainView.cpp
@@ -55,6 +59,8 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ui/SoundValue.h
     Source/ui/Sounds.cpp
     Source/ui/Sounds.h
+    Source/ui/Strip.cpp
+    Source/ui/Strip.h
     Source/ui/Theme.cpp
     Source/ui/Theme.h
     Source/ui/Values.cpp

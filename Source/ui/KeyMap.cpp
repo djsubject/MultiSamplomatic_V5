@@ -31,6 +31,10 @@ KeyMap::KeyMap(Processor& p, Sounds& s) : processor(p), sounds(s)
     all.onClick = [this] { showAll(); };
     zoomIn.onClick = [this] { zoom(1.0f / 1.4f); };
     for (auto* b : { &zoomOut, &all, &zoomIn }) addAndMakeVisible(b);
+    add.setTooltip("Choose sample files, or drop them on the map");
+    add.showArrow();
+    add.onClick = [this] { if (onAdd) onAdd(add); };
+    addChildComponent(add);
 }
 
 //==============================================================================
@@ -61,6 +65,15 @@ void KeyMap::setView(View v, bool tellHost)
 }
 
 void KeyMap::showAll() { setView(fitted()); }
+
+void KeyMap::showSounds(const std::vector<int>& slots)
+{
+    update();
+    bool outside = (int)sounds.all().count() == (int)slots.size();
+    for (const int i : slots)
+        outside = outside || (float)looks[(size_t)i].low < painted.start || (float)looks[(size_t)i].high + 1.0f > painted.start + painted.span;
+    if (outside) showAll();
+}
 
 void KeyMap::zoom(float factor, float anchor)
 {
@@ -158,7 +171,8 @@ void KeyMap::showChanges()
         if (slots.any()) for (const auto& z : zones) if ((z.stacked & slots).any()) repaint(z.box.getSmallestIntegerContainer());
     }
 
-    const bool buttons = isMouseOver(true) || !(v == fitted());
+    add.setVisible(!drop && std::none_of(looks.begin(), looks.end(), [](const Look& l) { return l.sample != nullptr; }));
+    const bool buttons = !drop && !add.isVisible() && (isMouseOver(true) || !(v == fitted()));
     for (auto* b : { &zoomOut, &all, &zoomIn }) b->setVisible(buttons);
 }
 
@@ -167,6 +181,7 @@ void KeyMap::resized()
     auto row = getLocalBounds().reduced(8).removeFromTop(28);
     for (auto* b : { &zoomIn, &all, &zoomOut }) b->setBounds(row.removeFromRight(b->idealWidth()));
     layOut();
+    add.setBounds(juce::Rectangle<int>(add.idealWidth(), 30).withCentre(plot.getCentre().toInt().translated(0, 40)));
     repaint();
 }
 
@@ -247,6 +262,7 @@ void KeyMap::paint(juce::Graphics& g)
         g.setColour(colours::accent.withAlpha(0.13f)); g.fillRect(marquee);
         g.setColour(colours::accent); g.drawRect(marquee, 1.0f);
     }
+    if (drop) paintDrop(g);
     if (label.isNotEmpty())
     {
         g.setColour(colours::strong);
@@ -278,11 +294,13 @@ void KeyMap::paintZones(juce::Graphics& g) const
 
     if (std::none_of(looks.begin(), looks.end(), [](const Look& l) { return l.sample != nullptr; }))
     {
-        auto area = plot.withSizeKeepingCentre(plot.getWidth(), 48.0f);
-        g.setColour(colours::text); g.setFont(font(16.0f, true));
-        g.drawText("No sounds yet", area.removeFromTop(26.0f), juce::Justification::centred, true);
+        if (drop) return;
+        auto area = plot.withSizeKeepingCentre(plot.getWidth() - 16.0f, 68.0f).translated(0.0f, -20.0f);
+        g.setColour(colours::text); g.setFont(font(20.0f, true));
+        g.drawText("Drop samples here", area.removeFromTop(30.0f), juce::Justification::centred, true);
         g.setColour(colours::textSoft); g.setFont(font(13.0f));
-        g.drawText("For now, load them in the classic window. It is in the Size menu.", area, juce::Justification::centred, true);
+        g.drawFittedText("The height at which you drop decides: by note, velocity layers, spread over keys, or one key each.",
+                         area.toNearestInt(), juce::Justification::centredTop, 2, 1.0f);
         return;
     }
 
@@ -423,6 +441,135 @@ void KeyMap::paintOverview(juce::Graphics& g) const
     g.fillRoundedRectangle(frame, 3.0f);
     g.setColour(juce::Colours::white.withAlpha(0.4f));
     g.drawRoundedRectangle(frame, 3.0f, 1.0f);
+}
+
+//==============================================================================
+Drop KeyMap::showDrop(Drop next, std::optional<juce::Point<float>> point)
+{
+    dropAt = point;
+    if (!viewBeforeDrop && next.byNote && !next.byNote->zones.empty() && next.files->count() <= sounds.room())
+    {
+        // Show every zone that the files would get by note.
+        auto v = view();
+        float low = v.start, high = v.start + v.span;
+        const auto include = [&](int first, int last) { low = juce::jmin(low, (float)first - 1.0f); high = juce::jmax(high, (float)last + 2.0f); };
+        for (const auto& z : next.byNote->zones) if ((float)z.low < v.start || (float)z.high + 1.0f > v.start + v.span) include(z.low, z.high);
+        if (low < v.start || high > v.start + v.span)
+        {
+            viewBeforeDrop = v;
+            setView({ juce::jmax(0.0f, low), juce::jmin(128.0f, high) - juce::jmax(0.0f, low) }, false);
+        }
+    }
+    next.band.reset();
+    if (point && getLocalBounds().toFloat().contains(*point) && plot.getHeight() > 1.0f)
+        next.moveTo((int)std::floor(keyAt(point->x)), (point->y - plot.getY()) / plot.getHeight());
+    if (!drop || !(*drop == next))
+    {
+        drop = next;
+        showLabel({}, {});
+        update();
+        repaint();
+    }
+    return next;
+}
+
+void KeyMap::endDrop()
+{
+    dropAt.reset();
+    if (!drop) return;
+    drop.reset();
+    if (const auto before = std::exchange(viewBeforeDrop, {})) setView(*before, false);
+    update();
+    repaint();
+}
+
+void KeyMap::paintDrop(juce::Graphics& g) const
+{
+    const juce::Graphics::ScopedSaveState state(g);
+    g.reduceClipRegion(plot.expanded(2.0f).getSmallestIntegerContainer());
+    g.setColour(colours::well.withAlpha(0.85f));
+    g.fillRect(plot);
+    const auto write = [&](const juce::String& text, float size, bool bold, juce::Colour colour, float y)
+    {
+        // An outline keeps it readable on top of the zones.
+        juce::GlyphArrangement glyphs;
+        glyphs.addFittedText(font(size, bold), text, plot.getX() + 8.0f, y - 10.0f, plot.getWidth() - 16.0f, 20.0f, juce::Justification::centred, 1, 0.7f);
+        juce::Path path;
+        glyphs.createPath(path);
+        g.setColour(colours::well);
+        g.strokePath(path, juce::PathStrokeType(5.0f, juce::PathStrokeType::curved));
+        g.setColour(colour);
+        g.fillPath(path);
+    };
+    const int count = drop->files->count(), room = sounds.room();
+    const auto samples = juce::String(count) + (count == 1 ? " sample" : " samples");
+    if (count == 0 || count > room)
+    {
+        write(count == 0 ? juce::String("No audio files") : samples + " would not fit", 14.0f, true, colours::red, plot.getCentreY() - 9.0f);
+        write(count == 0 ? juce::String("Nothing here can be read as audio") : room == 0 ? juce::String("All 128 slots are in use") : juce::String(room) + " of 128 slots left",
+              13.0f, false, colours::textSoft, plot.getCentreY() + 11.0f);
+        return;
+    }
+
+    const auto areas = drop->areas();
+    const auto boxOfArea = [this](const Drop::Area& a) { return juce::Rectangle<float>(plot.getX(), plot.getY() + a.top * plot.getHeight(), plot.getWidth(), (a.bottom - a.top) * plot.getHeight()).reduced(2.0f); };
+    for (const auto& a : areas)
+    {
+        const bool chosen = drop->band == a.band;
+        g.setColour(chosen ? colours::accent.withAlpha(0.17f) : juce::Colours::white.withAlpha(0.04f));
+        g.fillRoundedRectangle(boxOfArea(a), 6.0f);
+        g.setColour(chosen ? colours::accent : juce::Colours::white.withAlpha(0.15f));
+        g.drawRoundedRectangle(boxOfArea(a), 6.0f, 1.0f);
+    }
+    const auto places = drop->zones();
+    for (const auto& z : places)
+    {
+        const auto box = boxOf({ nullptr, z.low, z.high, z.root, z.bottom, z.top }).reduced(1.0f);
+        g.setColour(colours::accent.withAlpha(0.25f)); g.fillRoundedRectangle(box, 3.0f);
+        g.setColour(colours::accent); g.drawRoundedRectangle(box, 3.0f, 1.0f);
+    }
+
+    const auto dash = juce::String::charToString(0x2013);
+    for (const auto& a : areas)
+    {
+        const bool chosen = drop->band == a.band;
+        juce::String title, details;
+        switch (a.band)
+        {
+            case Band::byNote:
+                title = "By note";
+                details = "Reading the files";
+                if (drop->byNote)
+                {
+                    juce::SortedSet<int> roots;
+                    for (const auto& z : drop->byNote->zones) roots.add(z.root);
+                    juce::StringArray names;
+                    for (int i = 0; i < juce::jmin(6, roots.size()); ++i) names.add(noteName(roots[i]));
+                    title = samples + " by note: " + names.joinIntoString(", ") + (roots.size() > 6 ? juce::String::charToString(0x2026) : juce::String());
+                    details = drop->byNote->reading.has(notes::Source::header) ? "Notes from the file headers" : "Notes from the file names";
+                }
+                break;
+            case Band::layers:
+                title = "Velocity layers";
+                details = "One zone, harder playing picks the next sample";
+                if (chosen) title = samples + ", " + juce::String(count) + (count == 1 ? " layer" : " layers") + " on " + noteName(places.front().low) + dash + noteName(places.front().high);
+                break;
+            case Band::spread:
+                title = "Spread over keys";
+                details = "Higher on this band = wider zones";
+                if (chosen) { const int width = places.front().high - places.front().low + 1; title = samples + ", " + juce::String(width) + (width == 1 ? " key" : " keys") + (count == 1 ? "" : " each") + " from " + noteName(places.front().low); }
+                break;
+            case Band::oneKeyEach:
+                title = "One key each";
+                details = "For drum kits";
+                if (chosen) title = samples + (count == 1 ? " on " : ", one key each from ") + noteName(places.front().low);
+                break;
+        }
+        const auto box = boxOfArea(a);
+        const bool two = box.getHeight() > 42.0f && (chosen || !drop->band);
+        write(title, 14.0f, true, chosen || !drop->band ? juce::Colours::white : colours::textSoft, box.getCentreY() - (two ? 9.0f : 0.0f));
+        if (two) write(details, 13.0f, false, colours::textSoft, box.getCentreY() + 11.0f);
+    }
 }
 
 //==============================================================================

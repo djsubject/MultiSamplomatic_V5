@@ -696,6 +696,41 @@ bool Sounds::setRobinOrder(int group, int order)
     return true;
 }
 
+int Sounds::freeRobin() const
+{
+    int last = 0;
+    for (int i = 0; i < Processor::numSlots; ++i) if (exists(i)) last = juce::jmax(last, processor.getSlot(i).rrGroup.load());
+    return juce::jmin(16, last + 1);
+}
+
+std::vector<int> Sounds::add(const std::vector<Processor::NewSound>& added, juce::File& unreadable)
+{
+    endDrag();
+    const auto slots = processor.addSounds(added, unreadable);
+    if (slots.empty()) return slots;
+    SlotSet wanted;
+    for (const int slot : slots) wanted.set((size_t)slot);
+    select(wanted);
+    focusOn(slots.front());
+    return slots;
+}
+
+notes::Zone Sounds::zoneOf(int slot) const
+{
+    const auto& s = processor.getSlot(slot);
+    return { s.lowKey.load(), s.highKey.load(), s.midiNote.load(), s.lowVelocity.load(), s.highVelocity.load(), s.rrGroup.load() };
+}
+
+bool Sounds::place(const std::vector<int>& slots, const std::vector<notes::Zone>& wanted)
+{
+    endDrag();
+    std::vector<Zone> zones;
+    for (size_t i = 0; i < slots.size() && i < wanted.size(); ++i)
+        zones.push_back({ slots[i], wanted[i].low, wanted[i].high, wanted[i].root, wanted[i].bottom, wanted[i].top });
+    bool recorded = false;
+    return write(zones, recorded);
+}
+
 bool Sounds::canDuplicate(const SlotSet& targets) const
 {
     const auto used = all();

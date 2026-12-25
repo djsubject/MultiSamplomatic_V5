@@ -73,9 +73,11 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     masterPan.setTooltip("Master pan (CC 10). Double-click to type");
     pitchButton.showArrow();
     pitchButton.setTextColour(colours::text);
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &keyMap, &panel, &soundList, &placeholder,
+    addButton.setTooltip("Choose sample files, or drop them on the map");
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &addButton, &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &keyMap, &panel, &soundList, &placeholder,
                                                                        &pitchButton, &followButton, &sizeButton, &masterBar, &masterValue, &masterPan })
         addAndMakeVisible(c);
+    addChildComponent(strip);
 
     undoButton.onClick = [this] { undoOrRedo(false); };
     redoButton.onClick = [this] { undoOrRedo(true); };
@@ -117,6 +119,15 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
         refresh();
     };
 
+    addButton.onClick = [this] { adding.chooseFiles(); };
+    keyMap.onAdd = [this](juce::Component&) { adding.chooseFiles(); };
+    adding.onAdded = [this]
+    {
+        if (soundList.isVisible()) soundList.endSearch();
+        if (panel.isEnlarged()) { panel.setEnlarged(false); resized(); }
+        refresh();
+    };
+    strip.onChange = [this] { strip.setVisible(strip.isOpen()); resized(); };
     panel.onChange = [this] { refresh(); };
     panel.onFold = [this] { resized(); };
 
@@ -144,6 +155,22 @@ void MainView::undoOrRedo(bool redo)
     sounds.endDrag(); // or the drag would go on from values that are no longer there
     if (redo) processor.redo(); else processor.undo();
     refresh();
+}
+
+std::optional<juce::Point<float>> MainView::pointOnMap(int x, int y) const
+{
+    if (!keyMap.isVisible()) return {};
+    return keyMap.getLocalPoint(this, juce::Point<int>(x, y).toFloat());
+}
+
+bool MainView::isInterestedInFileDrag(const juce::StringArray& files) { return page != Page::live && adding.accepts(files); }
+
+void MainView::fileDragMove(const juce::StringArray& files, int x, int y) { adding.dragOver(files, pointOnMap(x, y)); }
+
+void MainView::filesDropped(const juce::StringArray& files, int x, int y)
+{
+    adding.drop(files, pointOnMap(x, y));
+    grabKeyboardFocus();
 }
 
 bool MainView::keyPressed(const juce::KeyPress& key)
@@ -185,6 +212,7 @@ void MainView::refresh()
     masterValue.show(100.0 * processor.masterVolume.load());
     masterPan.show(100.0 * processor.masterPan.load());
     sounds.prune();
+    adding.update();
     if (page == Page::map) { panel.update(); showValueInList(); }
     if (soundList.isVisible()) soundList.update(); // first, because its search dims zones on the map
     if (keyMap.isVisible()) keyMap.update();
@@ -248,12 +276,18 @@ void MainView::resized()
     auto area = getLocalBounds();
     auto top = area.removeFromTop(topHeight).reduced(12, 0);
     auto bottom = area.removeFromBottom(bottomHeight).withTrimmedTop(1);
-    placeholder.setBounds(area);
+    strip.setBounds(area.withTop(area.getBottom() - Strip::height)); // on the map page, above the panel
+    placeholder.setBounds(strip.isOpen() ? area.withTrimmedBottom(Strip::height) : area);
     keyMap.setVisible(page == Page::map && !panel.isEnlarged());
     soundList.setVisible(keyMap.isVisible() && getWidth() >= narrowWindow);
     if (soundList.isVisible()) soundList.setBounds(area.removeFromLeft(getWidth() < mediumWindow ? 190 : 232));
     const int panelHeight = panel.idealHeight(getHeight());
     panel.setBounds(panel.isEnlarged() ? area : area.removeFromBottom(panelHeight));
+    if (page == Page::map && strip.isOpen())
+    {
+        if (panel.isEnlarged()) panel.setBounds(panel.getBounds().withTrimmedBottom(Strip::height));
+        else strip.setBounds(area.removeFromBottom(Strip::height));
+    }
     if (keyMap.isVisible()) keyMap.setBounds(area);
 
     const auto place = [](juce::Rectangle<int>& row, juce::Component& c, int width, int height, bool fromRight = false)
@@ -270,6 +304,8 @@ void MainView::resized()
     for (auto* b : pages) b->setBounds(inner.removeFromLeft(b->idealWidth()));
 
     place(top, title, labelWidth(title), 32);
+    addButton.setVisible(page != Page::live);
+    place(top, addButton, addButton.idealWidth(), 30, true);
     top.removeFromLeft(12);
     place(top, undoButton, undoButton.idealWidth(), 28);
     top.removeFromLeft(4);

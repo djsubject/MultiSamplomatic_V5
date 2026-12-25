@@ -352,6 +352,42 @@ std::vector<int> MultiSamplomaticAudioProcessor::duplicateSlots(const std::vecto
     return copies;
 }
 
+std::vector<int> MultiSamplomaticAudioProcessor::addSounds(const std::vector<NewSound>& sounds, juce::File& unreadable)
+{
+    unreadable = juce::File();
+    auto state = makeUndoSnapshot();
+    std::vector<int> added;
+    std::map<juce::String, std::shared_ptr<const SampleData>> files;
+    for (int i = 0; i < numSlots && added.size() < sounds.size(); ++i) if (!state.slots[(size_t)i].sample) added.push_back(i);
+    if (sounds.empty() || added.size() < sounds.size()) return {};
+    for (size_t i = 0; i < sounds.size(); ++i)
+    {
+        const auto& sound = sounds[i];
+        auto& data = files[sound.file.getFullPathName()]; // several sounds can be parts of one file
+        if (data == nullptr) data = sound.file.existsAsFile() ? readSample(sound.file) : nullptr;
+        const double seconds = data != nullptr && data->sourceRate > 0.0 ? data->audio.getNumSamples() / data->sourceRate : 0.0;
+        if (seconds <= 0.0 || sound.startSeconds < 0.0 || sound.startSeconds >= seconds) { unreadable = sound.file; return {}; }
+        auto& slot = state.slots[(size_t)added[i]];
+        slot = {}; // an emptied slot can still hold settings of its former sound
+        slot.sample = data;
+        slot.assigned = true;
+        slot.lowKey = sound.low; slot.midiNote = sound.root; slot.highKey = sound.high;
+        slot.lowVelocity = sound.bottom; slot.highVelocity = sound.top;
+        slot.rrGroup = sound.rrGroup;
+        if (sound.endSeconds > sound.startSeconds)
+        {
+            slot.start = (float)juce::jmin(0.9999, sound.startSeconds / seconds);
+            slot.end = (float)juce::jlimit((double)slot.start + 0.0001, 1.0, sound.endSeconds / seconds);
+        }
+    }
+    state.laneCount = juce::jmax(state.laneCount, juce::jmin(numSlots, added.back() + 2));
+    recordUndoState();
+    restoreUndoSnapshot(state);
+    for (size_t i = 0; i < sounds.size(); ++i) applyEmbeddedWaveLoop(added[i], sounds[i].file);
+    notifyStateChanged();
+    return added;
+}
+
 bool MultiSamplomaticAudioProcessor::deleteSlots(const std::array<bool, numSlots>& remove)
 {
     auto state = makeUndoSnapshot();

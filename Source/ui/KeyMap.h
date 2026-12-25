@@ -1,5 +1,6 @@
 #pragma once
 #include "Controls.h"
+#include "Drop.h"
 #include "Sounds.h"
 
 namespace ui
@@ -16,6 +17,13 @@ public:
     bool isPlaying() const { return playing >= 0; } // a key is held with the mouse
     bool cancelGesture(); // Esc: undoes the zone drag or selection frame in progress
     void zoom(float factor, float anchor = 0.5f); // anchor: the place that stays still, 0..1
+    void showSounds(const std::vector<int>& slots); // scrolls and zooms only if they are not all in view
+    std::function<void(juce::Component& button)> onAdd; // the button of an empty map
+
+    // Files that are being dragged over the window. Shows where they would go, and returns that.
+    Drop showDrop(Drop, std::optional<juce::Point<float>> point);
+    std::optional<juce::Point<float>> dropPoint() const { return dropAt; }
+    void endDrop();
 
     juce::String getTooltip() override { return hint; }
     void paint(juce::Graphics&) override;
@@ -85,6 +93,7 @@ private:
     void paintZone(juce::Graphics&, const Zone&) const;
     void paintKeyboard(juce::Graphics&) const;
     void paintOverview(juce::Graphics&) const;
+    void paintDrop(juce::Graphics&) const;
 
     Processor& processor;
     Sounds& sounds;
@@ -110,8 +119,13 @@ private:
     juce::Rectangle<float> marquee; // selects what it touches
     SlotSet selectedBefore;
 
+    std::optional<Drop> drop;
+    std::optional<juce::Point<float>> dropAt;
+    std::optional<View> viewBeforeDrop; // if other keys are shown because of it
+
     juce::String hint, label;
     juce::Rectangle<int> labelArea;
+    FlatButton add { "Add sounds", FlatButton::Style::solid };
     FlatButton zoomOut { "Zoom out", FlatButton::Style::plain, FlatButton::Icon::minus }, all { "Show all" }, zoomIn { "Zoom in", FlatButton::Style::plain, FlatButton::Icon::plus };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(KeyMap)
 };

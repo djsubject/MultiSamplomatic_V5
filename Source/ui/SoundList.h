@@ -11,6 +11,7 @@ public:
     SoundList(Processor&, Sounds&);
     void update(); // call regularly: repaints only what changed since the last call
     void startSearch();
+    void endSearch() { search.setText({}); } // shows all sounds
     // While a value is being changed, the rows of the selected sounds show it as bars.
     // In a small window the list then appears for a moment, with nothing but these rows.
     void showValue(std::optional<Value>, bool onlySelected);

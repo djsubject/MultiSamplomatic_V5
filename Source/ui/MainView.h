@@ -18,6 +18,7 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress&) override;
+    bool keyStateChanged(bool) override { panel.checkListenKey(); return false; }
     bool isInterestedInFileDrag(const juce::StringArray&) override;
     void fileDragEnter(const juce::StringArray& files, int x, int y) override { fileDragMove(files, x, y); }
     void fileDragMove(const juce::StringArray&, int x, int y) override;

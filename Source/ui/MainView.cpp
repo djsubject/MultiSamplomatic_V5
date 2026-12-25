@@ -198,6 +198,7 @@ bool MainView::keyPressed(const juce::KeyPress& key)
     }
     if (key == juce::KeyPress::escapeKey) return keyMap.cancelGesture() || panel.cancelGesture() || soundList.cancelGesture();
     if (page == Page::live) return false; // nothing changes by accident
+    if (key == juce::KeyPress::returnKey) return panel.listenWithKey();
     if (key == juce::KeyPress::deleteKey && !panel.isEnlarged()) { sounds.remove(sounds.selected()); refresh(); return true; }
     const bool commandOnly = mods.isCtrlDown() && !mods.isAltDown() && !mods.isShiftDown();
     if (commandOnly && (key.getKeyCode() == 'A' || key.getKeyCode() == 'a')) { sounds.select(sounds.found()); refresh(); return true; }
@@ -279,6 +280,7 @@ juce::String MainView::hintUnderMouse() const
 
 void MainView::timerCallback()
 {
+    panel.checkListenKey();
     if (!isShowing()) return;
     // Playing never takes the selection away from something that is being changed with the mouse.
     sounds.follow(processor.midiFollowSelection.load() && page != Page::live && !panel.isTyping() && !soundList.isBusy()

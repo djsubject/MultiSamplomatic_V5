@@ -22,6 +22,8 @@ public:
     void setBelowMixer(bool);
     bool isTyping() const;
     bool cancelGesture(); // Esc
+    bool listenWithKey(); // Enter has been pressed; false without a sound
+    void checkListenKey(); // call regularly: the host can keep the release of the key to itself
 
     // The value being changed, or pointed at for a moment, when several sounds could differ in it.
     std::optional<Value> valueInUse(bool pointingCounts);
@@ -57,6 +59,7 @@ private:
     Sounds& sounds;
     bool folded = false, enlarged = false, low = false, empty = true, belowMixer = false, missing = false, looping = false;
     int listening = -1;
+    bool listenKeyDown = false;
     juce::String name, number, waveName;
     enum class Layout { allParts, tabs, sampleOnly } layout = Layout::allParts;
     Part part = Part::sample; // chosen with the tabs

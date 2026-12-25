@@ -83,7 +83,7 @@ SoundPanel::SoundPanel(Processor& p, Sounds& s) : processor(p), sounds(s),
     oneShot.setTooltip("Plays to the end, also after the key is released");
     loop.setTooltip("Repeats the loop, also during the release");
     loopTail.setTooltip("Repeats the loop while the key is held, then plays on to the end");
-    play.setTooltip("Hold to listen to this sound");
+    play.setTooltip("Hold to listen to this sound (Enter)");
     mute.setTooltip("Mute. Shift-click clears all mutes");
     solo.setTooltip("Solo. Shift-click clears all solos");
     mute.setTitle("Mute"); solo.setTitle("Solo");
@@ -99,7 +99,7 @@ SoundPanel::SoundPanel(Processor& p, Sounds& s) : processor(p), sounds(s),
 
     for (auto* b : { &play, &mute, &solo, &fold }) addChildComponent(b);
     for (auto* b : { &mute, &solo }) b->setCompact();
-    play.onStateChange = [this] { listen(play.isDown()); };
+    play.onStateChange = [this] { listen(play.isDown() || listenKeyDown); };
     mute.onClick = [this] { if (juce::ModifierKeys::currentModifiers.isShiftDown()) sounds.clearMutes(); else sounds.toggleMute(sounds.focused()); changed(); };
     solo.onClick = [this] { if (juce::ModifierKeys::currentModifiers.isShiftDown()) sounds.clearSolos(); else sounds.toggleSolo(sounds.focused()); changed(); };
     waveform.onChange = [this] { changed(); };
@@ -191,6 +191,21 @@ void SoundPanel::listen(bool down)
 {
     if (down && listening < 0 && processor.requestAudition(sounds.focused())) listening = sounds.focused();
     else if (!down && std::exchange(listening, -1) >= 0) processor.releaseAudition();
+}
+
+bool SoundPanel::listenWithKey()
+{
+    if (sounds.focused() < 0) return false;
+    listenKeyDown = true;
+    listen(true);
+    return true;
+}
+
+void SoundPanel::checkListenKey()
+{
+    if (!listenKeyDown || juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::returnKey)) return;
+    listenKeyDown = false;
+    listen(play.isDown());
 }
 
 bool SoundPanel::isTyping() const { bool typing = false; forEachValue([&](const SoundValue& v) { typing = typing || v.isTyping(); }); return typing; }

@@ -30,7 +30,9 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginProcessor.h
     Source/PluginEditor.cpp
-    Source/PluginEditor.h)
+    Source/PluginEditor.h
+    Source/ReaperPitchShift.cpp
+    Source/ReaperPitchShift.h)
 
 target_compile_definitions(MultiSamplomaticV4 PUBLIC
     JUCE_WEB_BROWSER=0

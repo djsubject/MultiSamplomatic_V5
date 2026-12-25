@@ -8,8 +8,11 @@
 #include <algorithm>
 #include <deque>
 #include <unordered_set>
+#include "ReaperPitchShift.h"
 
-class MultiSamplomaticAudioProcessor final : public juce::AudioProcessor
+class MultiSamplomaticAudioProcessor final : public juce::AudioProcessor,
+                                             private juce::VST3ClientExtensions,
+                                             private juce::Timer
 {
 public:
     static constexpr int numSlots = 128;
@@ -27,10 +30,15 @@ public:
         juce::AudioBuffer<float> audio;
         double sourceRate = 44100.0;
         juce::String path;
+        juce::Time modified;
+        juce::int64 fileSize = 0;
     };
 
     struct Slot
     {
+        // Replaced only through setSlotSample() or under the callback lock, so the audio thread can
+        // read it directly. Other threads use std::atomic_load, which takes a process-wide lock in
+        // MSVC's library and must therefore never be used while rendering.
         std::shared_ptr<const SampleData> sample;
         std::atomic<bool> reverse { false };
         std::atomic<bool> oneShot { false };
@@ -68,7 +76,7 @@ public:
     };
 
     MultiSamplomaticAudioProcessor();
-    ~MultiSamplomaticAudioProcessor() override = default;
+    ~MultiSamplomaticAudioProcessor() override { stopTimer(); }
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -88,6 +96,8 @@ public:
     void setCurrentProgram(int) override {}
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String&) override {}
+
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override { return this; }
 
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
@@ -129,6 +139,15 @@ public:
     std::atomic<float> globalFilterCutoff { 12000.0f };
     std::atomic<float> globalFilterResonance { 0.707f };
     std::atomic<float> pitchBendRange { 24.0f }; // semitones in either direction; 0 disables pitch bend
+    // How notes are transposed: classicPitchMode resamples (pitch and length change together);
+    // projectPitchMode follows the REAPER project's default pitch shift mode; any other value is
+    // a REAPER pitch shifter, (mode << 16) + submode. REAPER's pitch shifters keep the length.
+    // A mode this host cannot provide is remembered but plays as classic.
+    static constexpr int classicPitchMode = -1, projectPitchMode = -2;
+    int getPitchMode() const noexcept { return pitchMode.load(); }
+    int getActivePitchMode() const noexcept { return activePitchMode.load(); } // what is really used: classic or a pitch shifter
+    void setPitchMode(int mode);
+    const ReaperPitchShiftApi& getReaperPitchShift() const noexcept { return reaperPitchShift; }
     std::atomic<bool> midiFollowSelection { true }; // MIDI notes select their corresponding GUI lane
     std::atomic<int> lastMidiTriggeredSlot { -1 };
     std::atomic<unsigned int> midiTriggerSerial { 0 };
@@ -178,6 +197,8 @@ private:
         double baseIncrement = 1.0;
         int midiChannel = 1;
         int triggeredNote = -1;
+        bool keyReleased = false;
+        bool heldByPedal = false; // key is up, but the sustain pedal is down
         bool keyboardVoice = false;
         bool auditionVoice = false;
         float cachedCutoff = -1.0f, cachedResonance = -1.0f;
@@ -192,6 +213,49 @@ private:
         float releaseStep = 0.0f;
         int terminationRemaining = 0, terminationTotal = 0;
         int stage = 0; // 0 off, 1 attack, 2 decay, 3 sustain, 4 release
+        // Length-preserving playback: position runs at the original speed and pitchRatio
+        // is applied by this voice's entry in pitchShifters.
+        bool keepsLength = false;
+        double sourceStep = 1.0;
+        double pitchRatio = 1.0;
+        // idle: untransposed so far; priming: plays resampled while its shifter catches up.
+        enum class ShifterState { idle, priming, running };
+        ShifterState shifterState = ShifterState::idle;
+        int shifter = -1;       // index in pitchShifters
+        int shifterLag = 0;     // frames played since priming began
+        double directPosition = 0.0; // position of the resampled signal
+        bool playedDirect = false;
+        bool interpolated = false; // resampled in place of a pitch shifter
+        float shiftMix = 0.0f;  // 0 resampled, 1 pitch shifter
+    };
+
+    // How far the start of a pitch shifter may be moved to align it with the resampled signal.
+    static constexpr int maxAlignment = 480, alignmentWindow = 480;
+    static constexpr int maxPrimingFrames = 1 << 17, maxLiveFeed = 1 << 13;
+    // REAPER's engines need up to 8 MB each, so only this many are kept ready for live playback.
+    static constexpr size_t maxLiveShifters = 16;
+
+    // Reads ahead of its voice so that the shifter's latency is never heard.
+    struct PitchShifter
+    {
+        std::unique_ptr<IReaperPitchShift> engine;
+        bool warm = false;
+        double readPosition = 0.0;
+        double ratio = 1.0;
+        int next = 0, available = 0;
+        std::array<double, 64> frames {}; // interleaved stereo
+        // Most recent output while priming, addressed by the number of frames since the start.
+        int primed = 0, produced = 0, consumed = 0;
+        std::array<float, 2048 * 2> recent {};
+        float& history(int frame, int channel) { return recent[(size_t)(2 * (frame & 2047) + channel)]; }
+        void push(float l, float r) { history(produced, 0) = l; history(produced, 1) = r; ++produced; }
+    };
+
+    struct PlaybackRegion
+    {
+        int first = 0, last = 1, loopFirst = 0, loopLast = 1;
+        double fade = 0.0;
+        bool looping = false, crossfading = false, reverse = false;
     };
 
     struct SlotSnapshot
@@ -225,6 +289,7 @@ private:
         int globalFilterType = 0, globalCutoffCC = -1, globalResonanceCC = -1;
         int globalCutoffRange = 10100, globalResonanceRange = 10100;
         float globalFilterCutoff = 12000.0f, globalFilterResonance = 0.707f, pitchBendRange = 24.0f;
+        int pitchMode = classicPitchMode;
     };
     UndoSnapshot makeUndoSnapshot() const;
     void restoreUndoSnapshot(const UndoSnapshot& snapshot);
@@ -234,6 +299,26 @@ private:
     static constexpr size_t maxUndoRetainedAudioBytes = 256u * 1024u * 1024u;
     std::array<Slot, numSlots> slots;
     std::array<Voice, 64> voices;
+    using PitchShifters = std::array<PitchShifter, 64>; // shared by the voices
+    std::unique_ptr<PitchShifters> pitchShifters; // null while playing classic; swapped under the callback lock
+    std::atomic<int> pitchMode { classicPitchMode };
+    ReaperPitchShiftApi reaperPitchShift;
+    std::atomic<int> activePitchMode { classicPitchMode };
+    int preparedPitchMode = classicPitchMode; // differs from the active mode if REAPER could not create it
+    double preparedPitchRate = 0.0;
+    juce::CriticalSection pitchShifterUpdateLock; // always taken before the callback lock
+    void timerCallback() override { updatePitchShifters(); } // notices changes of the project's default mode
+    void setIHostApplication(Steinberg::FUnknown* host) override;
+    void updatePitchShifters();
+    void applyVoiceBend(Voice& voice, double bendRatio);
+    static void readSourceFrame(const SampleData& sample, const PlaybackRegion& region, double& position, double step, float& left, float& right);
+    int shifterFramesFed = 0; // in the current block
+    int feedPitchShifter(Voice& voice, const SampleData& sample, const PlaybackRegion& region, int maxFrames);
+    bool acquirePitchShifter(Voice& voice);
+    void continueResampled(Voice& voice);
+    void primePitchShifters(int blockFrames);
+    void joinPitchShifter(Voice& voice, const SampleData& sample, const PlaybackRegion& region);
+    void readPitchShiftedFrame(Voice& voice, const SampleData& sample, const PlaybackRegion& region, float& left, float& right);
     juce::AudioFormatManager formatManager;
     float smoothedMasterGain = 1.0f, smoothedMasterPan = 0.0f;
     double currentSampleRate = 44100.0;
@@ -247,6 +332,16 @@ private:
     std::array<std::bitset<numSlots>, 17> rrPlayed {};
     std::mt19937 rrRandom { std::random_device{}() };
     void resetRRHistory();
+    static constexpr int maxChunk = 64;
+    std::shared_ptr<const SampleData> readSample(const juce::File& file);
+    void setSlotSample(int index, std::shared_ptr<const SampleData> sample);
+    void handleMidiEvent(const juce::MidiMessageMetadata& event, bool& cancelAudition);
+    void renderChunk(juce::AudioBuffer<float>& buffer, int firstFrame, int numFrames);
+    void updateVoiceFilter(Voice& voice, int filterType, float targetCutoff, float targetQ);
+    static PlaybackRegion playbackRegion(const Voice& voice, const Slot& slot, const SampleData& sample);
+    void releaseVoice(Voice& voice);
+    void setSustainPedal(int midiChannel, bool down);
+    unsigned int sustainPedals = 0; // one bit per MIDI channel, audio thread only
     int lastKeyboardRequest = 0;
     void chokeVoices(unsigned int groups);
     std::array<bool, numSlots> audibleSlots() const;

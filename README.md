@@ -12,10 +12,11 @@ A streamlined, multi-output sampler designed around working quickly with audio s
 - Key and velocity zones, root-note tuning, per-slot polyphony, sample reverse and one-shot playback.
 - Waveform trimming, zoom and remembered source-file views.
 - Graphical volume ADSR, per-slot velocity sensitivity and optional inversion.
+- Global pitch mode: classic resampling or, in REAPER, its built-in length-preserving pitch shifters (élastique, SoundTouch, Rubber Band and others).
 - Independent loop points, Continuous and Sustain looping, WAV loop metadata import and adjustable overlap crossfade (XFADE).
 - Per-sample or global low-pass, high-pass, band-pass and notch filtering, pitch bend, gain and pan.
 - Smart key-zone and velocity-layer drag-and-drop import, zone duplication using Alt+Drag, multi-selection editing and undo/redo.
-- MIDI CC learn and adjustable mapping ranges; master volume (CC7) and pan (CC10).
+- MIDI CC learn and adjustable mapping ranges; master volume (CC7) and pan (CC10); sustain pedal (CC64).
 - 516 host automation parameters, grouped by slot.
 - Missing sample protection, manual and folder-based recovery, and portable kits with copied audio. See [sample management](docs/RELEASE2_SAMPLE_MANAGEMENT.md).
 - Project state and reusable kits; Compact and Classic GUI layouts.
@@ -45,9 +46,11 @@ The REAPER Lua bridge currently uses Windows AppData paths and is not supported 
 
 ![Classic layout](docs/screenshots/classic.png)
 
-![Overlapping velocity layers](docs/screenshots/velocity-layers.png)
+![PITCH MODE menu with REAPER's pitch shifters](docs/screenshots/pitch-mode.png)
 
-![Loop crossfade control](docs/screenshots/loop-crossfade.png)
+![Velocity layers sharing one key zone](docs/screenshots/velocity-layers.png)
+
+![Loop markers and crossfade control](docs/screenshots/loop-crossfade.png)
 
 See the [V5.1 feature guide](docs/V5.1_FEATURE_GUIDE.md) for new controls and changes since the illustrated manual.
 

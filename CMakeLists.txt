@@ -58,6 +58,10 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ui/Values.cpp
     Source/ui/Values.h
     Source/ui/Waveform.cpp
+    Source/ui/Graphs.cpp
+    Source/ui/Graphs.h
+    Source/ui/ControllerButton.cpp
+    Source/ui/ControllerButton.h
     Source/ui/Waveform.h)
 
 juce_add_binary_data(MultiSamplomaticFonts

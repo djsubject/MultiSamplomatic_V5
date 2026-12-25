@@ -29,6 +29,12 @@ namespace
     {
         juce::Path p; p.startNewSubPath(5, 5); p.lineTo(11, 11); p.startNewSubPath(11, 5); p.lineTo(5, 11); return p;
     }
+    juce::Path powerPath()
+    {
+        juce::Path p; p.startNewSubPath(8, 2); p.lineTo(8, 8);
+        p.addCentredArc(8, 8.5f, 5, 5, 0, 0.75f, juce::MathConstants<float>::twoPi - 0.75f, true);
+        return p;
+    }
     juce::Path resizePath(bool larger) // two arrows, away from or towards the middle
     {
         juce::Path p;
@@ -63,7 +69,7 @@ juce::Font FlatButton::labelFont() const
 int FlatButton::idealWidth() const
 {
     if (icon != Icon::none) return 32;
-    const int padding = compact ? 18 : style == Style::segment ? 28 : style == Style::solid ? 24 : 16;
+    const int padding = compact ? (arrow ? 12 : 18) : style == Style::segment ? 28 : style == Style::solid ? 24 : 16;
     // A segment becomes semi-bold when chosen: always leave room for that.
     const auto widest = style == Style::segment ? font(13.0f, true) : labelFont();
     return juce::GlyphArrangement::getStringWidthInt(widest, getButtonText()) + padding + 1 + (arrow ? 20 : 0);
@@ -91,7 +97,7 @@ void FlatButton::paintButton(juce::Graphics& g, bool over, bool down)
     {
         const juce::Point<float> corner { (area.getWidth() - iconSize) / 2, (area.getHeight() - iconSize) / 2 };
         if (icon == Icon::play) { g.fillPath(playPath(), juce::AffineTransform::translation(corner)); return; }
-        auto path = icon == Icon::foldDown || icon == Icon::foldUp ? arrowPath() : icon == Icon::minus || icon == Icon::plus ? plusPath(icon == Icon::plus) : icon == Icon::close ? closePath() : icon == Icon::enlarge || icon == Icon::reduce ? resizePath(icon == Icon::enlarge) : undoPath();
+        auto path = icon == Icon::foldDown || icon == Icon::foldUp ? arrowPath() : icon == Icon::minus || icon == Icon::plus ? plusPath(icon == Icon::plus) : icon == Icon::close ? closePath() : icon == Icon::power ? powerPath() : icon == Icon::enlarge || icon == Icon::reduce ? resizePath(icon == Icon::enlarge) : undoPath();
         if (icon == Icon::redo) path.applyTransform(juce::AffineTransform::scale(-1.0f, 1.0f).translated(iconSize, 0.0f));
         if (icon == Icon::foldUp) path.applyTransform(juce::AffineTransform::verticalFlip(iconSize));
         strokeIcon(g, path, corner);

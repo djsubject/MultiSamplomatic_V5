@@ -26,6 +26,13 @@ namespace
         return seconds < 0.99995 ? juce::String(1000.0 * seconds, 1) + " ms" : juce::String(seconds, 3) + " s";
     }
 
+    juce::String shortTimeText(double seconds)
+    {
+        if (seconds >= 0.9995) return juce::String(seconds, 2) + " s";
+        const double ms = 1000.0 * seconds;
+        return (ms < 9.95 ? juce::String(ms, 1) : juce::String(juce::roundToInt(ms))) + " ms";
+    }
+
     std::optional<double> time(const juce::String& typed) // a large number without a unit means milliseconds
     {
         const auto n = number(typed);
@@ -109,7 +116,12 @@ juce::String textOf(Value v, double x, double seconds)
         case Value::output:
         case Value::lowVelocity:
         case Value::highVelocity: return whole;
-        case Value::attack: case Value::decay: case Value::release: case Value::cutoff: case Value::resonance: case Value::count: break;
+        case Value::attack:
+        case Value::decay:
+        case Value::release: return shortTimeText(x);
+        case Value::cutoff:  return x < 999.5 ? whole + " Hz" : juce::String(x / 1000.0, x < 9995.0 ? 2 : 1) + " kHz";
+        case Value::resonance:
+        case Value::count: break;
     }
     return juce::String(x, 2);
 }
@@ -127,6 +139,10 @@ std::optional<double> fromText(Value v, const juce::String& typed)
             return n ? std::optional((typed.containsAnyOf("lL") ? -std::abs(*n) : *n) / 100.0) : n;
         case Value::velocity:
         case Value::sustain: return n ? std::optional(*n / 100.0) : n;
+        case Value::cutoff:  return n ? std::optional(typed.containsIgnoreCase("k") ? *n * 1000.0 : *n) : n;
+        case Value::attack:
+        case Value::decay:
+        case Value::release:
         case Value::start:
         case Value::end:
         case Value::loopStart:

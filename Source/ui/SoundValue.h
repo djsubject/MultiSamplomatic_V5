@@ -12,6 +12,7 @@ public:
     enum class Style { knob, text };
     SoundValue(Sounds&, Value, Style, const juce::String& label);
     std::function<void()> onChange;
+    std::function<void()> onRightClick;
     std::function<void()> onMenu; // when set, a click opens a menu instead of starting a drag
     const Value value;
 
@@ -49,6 +50,7 @@ private:
     const Style style;
     juce::String label;
     Look look;
+    mutable int width = 0; // of the present text, 0 = not measured yet
     TypedText typing;
     bool held = false, begun = false;
     juce::Point<float> pressedAt, last;

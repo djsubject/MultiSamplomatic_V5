@@ -23,7 +23,7 @@ SoundValue::SoundValue(Sounds& s, Value v, Style st, const juce::String& l) : va
 void SoundValue::setLabel(const juce::String& text)
 {
     if (label == text) return;
-    label = text;
+    label = text; width = 0;
     repaint();
 }
 
@@ -50,15 +50,19 @@ void SoundValue::update()
     const bool lower = value == Value::lowKey || value == Value::lowVelocity, upper = value == Value::highKey || value == Value::highVelocity;
     now.text = lower ? textOf(value, now.lowest) : upper ? textOf(value, now.highest) : now.mixed ? juce::String("Mixed") : textOf(sounds, sounds.focused(), value);
     if (now == look) return;
+    if (now.text != look.text) width = 0;
     look = now;
     repaint();
 }
 
 int SoundValue::idealWidth() const
 {
-    // Times change with every step of a drag; the values next to them should not move along.
-    const float text = juce::jmax(textWidth(look.text, textSize), isPosition(value) ? textWidth("888.8 ms", textSize) : 0.0f);
-    return (int)std::ceil((label.isEmpty() ? 0.0f : textWidth(label, labelSize) + 2.0f) + text) + 9;
+    if (width > 0) return width; // measuring text is slow, and this is asked at every refresh
+    // These change their length with every step of a drag; the values next to them should not move along.
+    const char* const usual = isPosition(value) ? "888.8 ms" : value == Value::cutoff ? "8.88 kHz" : value == Value::resonance ? "8.88" : value == Value::sustain ? "88 %"
+                              : value == Value::attack || value == Value::decay || value == Value::release ? "888 ms" : "";
+    const float text = juce::jmax(textWidth(look.text, textSize), textWidth(usual, textSize));
+    return width = (int)std::ceil((label.isEmpty() ? 0.0f : textWidth(label, labelSize) + 2.0f) + text) + 9;
 }
 
 //==============================================================================
@@ -104,6 +108,7 @@ void SoundValue::move(double travel, bool fine)
 
 void SoundValue::mouseDown(const juce::MouseEvent& e)
 {
+    if (e.mods.isRightButtonDown() && !held && !typing.isOpen() && onRightClick) { onRightClick(); return; }
     if (!e.mods.isLeftButtonDown() || typing.isOpen() || sounds.focused() < 0) return;
     giveKeysToWindow(this);
     if (onMenu) { onMenu(); return; }

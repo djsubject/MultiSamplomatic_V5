@@ -51,6 +51,7 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
 {
     setLookAndFeel(&theme);
     setWantsKeyboardFocus(true);
+    filterChanges = processor.filterChangeSerial.load();
     setOpaque(true);
 
     styleLabel(title, "MultiSamplomatic V5", font(15.0f, true), colours::text);
@@ -226,6 +227,8 @@ void MainView::timerCallback()
     // Playing never takes the selection away from something that is being changed with the mouse.
     sounds.follow(processor.midiFollowSelection.load() && page != Page::live && !panel.isTyping()
                   && (keyMap.isPlaying() || !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()));
+    // The project has changed when a MIDI controller has moved a filter or the master.
+    if (const auto now = processor.filterChangeSerial.load(); std::exchange(filterChanges, now) != now) processor.notifyStateChanged();
     refresh();
     shareActiveSlot();
     hint.setText(hintUnderMouse(), juce::dontSendNotification);

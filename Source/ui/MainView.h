@@ -43,6 +43,7 @@ private:
     juce::LookAndFeel& theme;
     Page page = Page::map;
     int activeSlot = -1, activeSlotAge = 0; // for the REAPER bridge
+    unsigned int filterChanges = 0; // by MIDI controllers
     int shownPitchMode = 0, shownActivePitchMode = 0;
     juce::Rectangle<int> pagesArea;
 

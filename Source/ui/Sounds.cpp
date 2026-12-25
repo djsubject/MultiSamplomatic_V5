@@ -1,6 +1,5 @@
 #include "Sounds.h"
 #include <cmath>
-#include <optional>
 #include <utility>
 
 namespace ui
@@ -169,9 +168,9 @@ bool Sounds::follow(bool allowed)
     }
     played &= all();
     if (!allowed || played.none() || selection.count() > 1 || (isSelected(focus) && played[(size_t)focus])) return false;
-    int first = 0;
-    while (!played[(size_t)first]) ++first;
-    click(first, false, false, played);
+    int lowest = 0;
+    while (!played[(size_t)lowest]) ++lowest;
+    click(lowest, false, false, played);
     return true;
 }
 
@@ -215,8 +214,8 @@ double Sounds::get(int slot, Value v) const
             case Value::decay:        return s.decay.load();
             case Value::sustain:      return s.sustain.load();
             case Value::release:      return s.release.load();
-            case Value::cutoff:       return s.filterCutoff.load();
-            case Value::resonance:    return s.filterResonance.load();
+            case Value::cutoff:       return (sharedFilter() ? processor.globalFilterCutoff : s.filterCutoff).load();
+            case Value::resonance:    return (sharedFilter() ? processor.globalFilterResonance : s.filterResonance).load();
             case Value::crossfade:    return s.loopCrossfadeMs.load();
             case Value::start:        return s.start.load();
             case Value::end:          return s.end.load();
@@ -251,8 +250,11 @@ void Sounds::write(int slot, Value v, double x)
         // Host parameters: automation has to see the change.
         case Value::level:        processor.editSlotMixFromUI(slot, false, (float)x); break;
         case Value::pan:          processor.editSlotMixFromUI(slot, true, (float)x); break;
-        case Value::cutoff:       processor.editSlotFilterFromUI(slot, false, (float)x); break;
-        case Value::resonance:    processor.editSlotFilterFromUI(slot, true, (float)x); break;
+        case Value::cutoff:
+        case Value::resonance:
+            if (sharedFilter()) processor.editGlobalFilterFromUI(v == Value::resonance, (float)x);
+            else processor.editSlotFilterFromUI(slot, v == Value::resonance, (float)x);
+            break;
         case Value::pitch:        s.pitch.store((float)x); break;
         case Value::velocity:     s.volumeVelocitySensitivity.store((float)std::abs(x)); s.invertVolumeVelocity.store(x < 0.0); break;
         case Value::attack:       s.attack.store((float)x); break;
@@ -277,6 +279,100 @@ void Sounds::write(int slot, Value v, double x)
         case Value::highVelocity: s.lowVelocity.store(juce::jmin(n, s.lowVelocity.load())); s.highVelocity.store(n); break;
         case Value::count:        break;
     }
+}
+
+SlotSet Sounds::holders(Value v, const SlotSet& targets) const
+{
+    if (!isFilter(v) || !sharedFilter() || (targets & all()).none()) return targets;
+    SlotSet one;
+    int holder = focus;
+    if (holder < 0 || !targets[(size_t)holder] || !exists(holder)) for (holder = 0; !targets[(size_t)holder] || !exists(holder);) ++holder;
+    one.set((size_t)holder);
+    return one;
+}
+
+template <typename T, typename Where>
+bool Sounds::store(const SlotSet& targets, T value, bool& recorded, Where&& where)
+{
+    bool changed = false;
+    for (int i = 0; i < Processor::numSlots; ++i)
+    {
+        if (!targets[(size_t)i] || !exists(i)) continue;
+        std::atomic<T>& setting = where(i);
+        if (setting.load() == value) continue;
+        if (!std::exchange(recorded, true)) processor.recordUndoState();
+        setting.store(value);
+        changed = true;
+    }
+    if (changed) processor.notifyStateChanged();
+    return changed;
+}
+
+bool Sounds::filterOn(int slot) const { return (sharedFilter() ? processor.globalFilterEnabled : processor.getSlot(slot).filterEnabled).load(); }
+int Sounds::filterType(int slot) const { return juce::jlimit(0, 3, (sharedFilter() ? processor.globalFilterType : processor.getSlot(slot).filterType).load()); }
+
+void Sounds::setFilterOn(bool on, const SlotSet& targets)
+{
+    bool recorded = false;
+    store(targets, on, recorded, [this](int i) -> auto& { return sharedFilter() ? processor.globalFilterEnabled : processor.getSlot(i).filterEnabled; });
+}
+
+void Sounds::setFilterType(int type, const SlotSet& targets)
+{
+    bool recorded = false;
+    store(targets, juce::jlimit(0, 3, type), recorded, [this](int i) -> auto& { return sharedFilter() ? processor.globalFilterType : processor.getSlot(i).filterType; });
+}
+
+void Sounds::shareFilter(bool shared)
+{
+    if (shared == sharedFilter()) return;
+    processor.recordUndoState();
+    auto& p = processor;
+    const auto near = [](float a, float b, float tolerance) { return std::abs(a - b) < tolerance; };
+    const bool untouched = !p.globalFilterEnabled.load() && p.globalFilterType.load() == 0 && p.globalCutoffCC.load() < 0 && p.globalResonanceCC.load() < 0
+                           && near(p.globalFilterCutoff.load(), 12000.0f, 1.0f) && near(p.globalFilterResonance.load(), 0.707f, 0.001f);
+    if (shared && untouched && exists(focus)) // a shared filter that was never used starts as the one shown now
+    {
+        const auto& s = p.getSlot(focus);
+        p.globalFilterEnabled.store(s.filterEnabled.load());
+        p.globalFilterType.store(s.filterType.load());
+        p.globalCutoffCC.store(s.cutoffCC.load()); p.globalCutoffRange.store(s.cutoffRange.load());
+        p.globalResonanceCC.store(s.resonanceCC.load()); p.globalResonanceRange.store(s.resonanceRange.load());
+        p.editGlobalFilterFromUI(false, (float)get(focus, Value::cutoff));
+        p.editGlobalFilterFromUI(true, (float)get(focus, Value::resonance));
+    }
+    p.globalFilterMode.store(shared);
+    p.notifyStateChanged();
+}
+
+std::atomic<int>& Sounds::controllerNumber(int slot, Value v) const
+{
+    auto& s = processor.getSlot(slot);
+    if (sharedFilter()) return v == Value::resonance ? processor.globalResonanceCC : processor.globalCutoffCC;
+    return v == Value::resonance ? s.resonanceCC : s.cutoffCC;
+}
+
+std::atomic<int>& Sounds::controllerRange(int slot, Value v) const
+{
+    auto& s = processor.getSlot(slot);
+    if (sharedFilter()) return v == Value::resonance ? processor.globalResonanceRange : processor.globalCutoffRange;
+    return v == Value::resonance ? s.resonanceRange : s.cutoffRange;
+}
+
+Controller Sounds::controller(int slot, Value v) const
+{
+    const int range = juce::jlimit(0, 100 + 101 * 100, controllerRange(slot, v).load()); // both ends in one number
+    return { controllerNumber(slot, v).load(), range % 101, range / 101 };
+}
+
+void Sounds::setControllerNumber(Value v, int number, const SlotSet& targets, bool& recorded)
+{
+    store(targets, juce::jlimit(-1, 119, number), recorded, [this, v](int i) -> auto& { return controllerNumber(i, v); });
+}
+
+void Sounds::setControllerRange(Value v, int atZero, int atFull, const SlotSet& targets, bool& recorded)
+{
+    store(targets, juce::jlimit(0, 100, atZero) + 101 * juce::jlimit(0, 100, atFull), recorded, [this, v](int i) -> auto& { return controllerRange(i, v); });
 }
 
 bool Sounds::allReversed(const SlotSet& targets) const
@@ -331,9 +427,22 @@ bool Sounds::apply(const std::vector<std::pair<int, double>>& values, Value v, b
 bool Sounds::setAll(Value v, double x, const SlotSet& targets)
 {
     std::vector<std::pair<int, double>> values;
-    for (int i = 0; i < Processor::numSlots; ++i) if (targets[(size_t)i]) values.emplace_back(i, x);
+    const auto slots = holders(v, targets);
+    for (int i = 0; i < Processor::numSlots; ++i) if (slots[(size_t)i]) values.emplace_back(i, x);
     bool recorded = false;
     return apply(values, v, recorded);
+}
+
+void Sounds::reset(const std::vector<Value>& values, const SlotSet& targets)
+{
+    bool recorded = false;
+    for (const auto v : values)
+    {
+        std::vector<std::pair<int, double>> initial;
+        const auto slots = holders(v, targets);
+        for (int i = 0; i < Processor::numSlots; ++i) if (slots[(size_t)i]) initial.emplace_back(i, rangeOf(v).initial);
+        apply(initial, v, recorded);
+    }
 }
 
 bool Sounds::setTime(Value v, double time, const SlotSet& targets)
@@ -346,39 +455,61 @@ bool Sounds::setTime(Value v, double time, const SlotSet& targets)
 }
 
 //==============================================================================
-void Sounds::beginDrag(Value v, const SlotSet& targets, int reference)
+Sounds::Drag Sounds::startOf(Value v, const SlotSet& targets, int reference) const
 {
-    endDrag();
-    dragged = v;
+    Drag d;
+    d.value = v;
+    const auto slots = holders(v, targets);
     for (int i = 0; i < Processor::numSlots; ++i)
-        if (targets[(size_t)i] && exists(i) && (!isPosition(v) || seconds(i) > 0.0)) starts.push_back({ i, get(i, v) });
-    const auto it = std::find_if(starts.begin(), starts.end(), [&](const Start& s) { return s.slot == reference; });
-    if (it != starts.end()) std::iter_swap(starts.begin(), it);
-    if (v == Value::loopStart && !starts.empty()) loopLength = get(starts.front().slot, Value::loopEnd) - starts.front().value;
+        if (slots[(size_t)i] && exists(i) && (!isPosition(v) || seconds(i) > 0.0)) d.starts.push_back({ i, get(i, v) });
+    const auto it = std::find_if(d.starts.begin(), d.starts.end(), [&](const Start& s) { return s.slot == reference; });
+    if (it != d.starts.end()) std::iter_swap(d.starts.begin(), it);
+    return d;
 }
 
-bool Sounds::dragPositions(double travel)
+void Sounds::beginDrag(Value v, const SlotSet& targets, int reference, std::optional<Value> other)
 {
-    const double time = seconds(starts.front().slot); // of the whole travel
+    endDrag();
+    first = startOf(v, targets, reference);
+    if (other) second = startOf(*other, targets, reference);
+    if (v == Value::loopStart && !first.starts.empty()) loopLength = get(first.starts.front().slot, Value::loopEnd) - first.starts.front().value;
+}
+
+bool Sounds::drag(double travel, bool fine, double secondTravel)
+{
+    const bool one = move(first, travel, fine), other = move(second, secondTravel, fine);
+    // Shaping the filter on its graph turns it on, within the same undo step.
+    if ((one || other) && first.value == Value::cutoff && !second.starts.empty())
+    {
+        SlotSet slots;
+        for (const auto& s : first.starts) slots.set((size_t)s.slot);
+        store(slots, true, dragRecorded, [this](int i) -> auto& { return sharedFilter() ? processor.globalFilterEnabled : processor.getSlot(i).filterEnabled; });
+    }
+    return one || other;
+}
+
+bool Sounds::movePositions(Drag& d, double travel)
+{
+    const double time = seconds(d.starts.front().slot); // of the whole travel
     double lowest = -1.0, highest = 1.0;
-    for (const auto& s : starts)
+    for (const auto& s : d.starts)
     {
         const double scale = seconds(s.slot) / time;
-        const auto range = limits(s.slot, dragged);
+        const auto range = limits(s.slot, d.value);
         lowest = juce::jmin(lowest, (range.getStart() - s.value) * scale);
         highest = juce::jmax(highest, (range.getEnd() - s.value) * scale);
     }
-    travelled = juce::jlimit(lowest, highest, travelled + travel);
+    d.travelled = juce::jlimit(lowest, highest, d.travelled + travel);
     std::vector<std::pair<int, double>> values;
-    for (const auto& s : starts) values.emplace_back(s.slot, s.value + travelled * time / juce::jmax(1.0e-9, seconds(s.slot)));
-    return apply(values, dragged, dragRecorded);
+    for (const auto& s : d.starts) values.emplace_back(s.slot, s.value + d.travelled * time / juce::jmax(1.0e-9, seconds(s.slot)));
+    return apply(values, d.value, dragRecorded);
 }
 
 bool Sounds::dragTo(double position, double snapFrames)
 {
-    if (starts.empty() || !isPosition(dragged) || !std::isfinite(position)) return false;
-    const int slot = starts.front().slot;
-    const auto range = limits(slot, dragged);
+    if (first.starts.empty() || !isPosition(first.value) || !std::isfinite(position)) return false;
+    const int slot = first.starts.front().slot;
+    const auto range = limits(slot, first.value);
     position = range.clipValue(position);
     if (snapFrames > 0.0)
     {
@@ -388,15 +519,15 @@ bool Sounds::dragTo(double position, double snapFrames)
         if (!crossing) return false;
         position = *crossing;
     }
-    return apply({ { slot, position } }, dragged, dragRecorded);
+    return apply({ { slot, position } }, first.value, dragRecorded);
 }
 
 bool Sounds::dragLoop(double distance)
 {
-    if (starts.empty() || dragged != Value::loopStart || !std::isfinite(distance)) return false;
-    const auto [slot, from] = starts.front();
-    const double first = get(slot, Value::start), last = get(slot, Value::end);
-    const double to = juce::jlimit(first, juce::jmax(first, last - loopLength), from + distance);
+    if (first.starts.empty() || first.value != Value::loopStart || !std::isfinite(distance)) return false;
+    const auto [slot, from] = first.starts.front();
+    const double begin = get(slot, Value::start), last = get(slot, Value::end);
+    const double to = juce::jlimit(begin, juce::jmax(begin, last - loopLength), from + distance);
     const float newStart = (float)to, newEnd = (float)juce::jmin(last, to + loopLength);
     auto& s = processor.getSlot(slot);
     if (juce::exactlyEqual((double)newStart, get(slot, Value::loopStart))) return false;
@@ -406,39 +537,39 @@ bool Sounds::dragLoop(double distance)
     return true;
 }
 
-bool Sounds::drag(double travel, bool fine)
+bool Sounds::move(Drag& d, double travel, bool fine)
 {
-    if (starts.empty() || !std::isfinite(travel)) return false;
-    if (isPosition(dragged)) return dragPositions(travel);
-    const auto& range = rangeOf(dragged);
-    const double from = range.toTravel(starts.front().value);
+    if (d.starts.empty() || !std::isfinite(travel)) return false;
+    if (isPosition(d.value)) return movePositions(d, travel);
+    const auto& range = rangeOf(d.value);
+    const double from = range.toTravel(d.starts.front().value);
 
     // Past the point where the last sound reaches its limit, further movement would only have to be undone
     // before anything moves back. Levels keep their ratios, so there the quietest sound decides.
     double lowest = 1.0, highest = 0.0;
-    for (const auto& s : starts) { const double t = range.toTravel(s.value); lowest = juce::jmin(lowest, t); highest = juce::jmax(highest, t); }
-    const bool ratios = dragged == Value::level && starts.front().value > 0.0;
-    travelled = ratios ? juce::jlimit(-from, juce::jmax(1.0 - from, lowest > 0.0 ? juce::jmin(1.0, from / lowest - from) : 1.0), travelled + travel)
-                       : juce::jlimit(-highest, 1.0 - lowest, travelled + travel);
+    for (const auto& s : d.starts) { const double t = range.toTravel(s.value); lowest = juce::jmin(lowest, t); highest = juce::jmax(highest, t); }
+    const bool ratios = d.value == Value::level && d.starts.front().value > 0.0;
+    d.travelled = ratios ? juce::jlimit(-from, juce::jmax(1.0 - from, lowest > 0.0 ? juce::jmin(1.0, from / lowest - from) : 1.0), d.travelled + travel)
+                       : juce::jlimit(-highest, 1.0 - lowest, d.travelled + travel);
 
-    double to = from + travelled;
-    if (std::abs(travelled) > 1.0e-9 && to > 0.0 && to < 1.0) to = range.toTravel(snapped(dragged, range.fromTravel(to), fine));
+    double to = from + d.travelled;
+    if (std::abs(d.travelled) > 1.0e-9 && to > 0.0 && to < 1.0) to = range.toTravel(snapped(d.value, range.fromTravel(to), fine));
 
     std::vector<std::pair<int, double>> values;
-    for (const auto& s : starts)
+    for (const auto& s : d.starts)
     {
         double x = s.value;
         if (std::abs(to - from) > 1.0e-9) // otherwise exactly the value from before the drag
             x = ratios ? s.value * to / from : range.fromTravel(range.toTravel(s.value) + to - from);
         values.emplace_back(s.slot, x);
     }
-    return apply(values, dragged, dragRecorded);
+    return apply(values, d.value, dragRecorded);
 }
 
 void Sounds::endDrag()
 {
-    starts.clear(); zoneStarts.clear();
-    travelled = 0.0;
+    first = {}; second = {};
+    zoneStarts.clear();
     dragRecorded = copying = false;
     copied.reset();
 }
@@ -609,8 +740,8 @@ bool Sounds::arrange(Arrange how, const SlotSet& targets)
     const bool layers = how == Arrange::layersByName || how == Arrange::layersByLoudness || how == Arrange::layersByPeak;
     if (n == 0 || (layers && n > 127)) return false; // there are 127 velocities
 
-    int first = 127, last = 0;
-    for (const auto& z : zones) { first = juce::jmin(first, z.low); last = juce::jmax(last, z.high); }
+    int lowest = 127, last = 0;
+    for (const auto& z : zones) { lowest = juce::jmin(lowest, z.low); last = juce::jmax(last, z.high); }
 
     if (layers || how == Arrange::oneKeyEach || how == Arrange::spread)
     {
@@ -631,8 +762,8 @@ bool Sounds::arrange(Arrange how, const SlotSet& targets)
         });
     }
 
-    const int width = how == Arrange::spread ? juce::jmax(1, (last - first + 1) / n) : 1;
-    const int start = juce::jmin(first, 128 - n * width);
+    const int width = how == Arrange::spread ? juce::jmax(1, (last - lowest + 1) / n) : 1;
+    const int start = juce::jmin(lowest, 128 - n * width);
     for (int i = 0; i < n; ++i)
     {
         auto& z = zones[(size_t)i];
@@ -645,7 +776,7 @@ bool Sounds::arrange(Arrange how, const SlotSet& targets)
                 z.bottom = 1; z.top = 127;
                 break;
             case Arrange::layersByName: case Arrange::layersByLoudness: case Arrange::layersByPeak:
-                z.low = first; z.high = last;
+                z.low = lowest; z.high = last;
                 z.bottom = 1 + i * 127 / n; z.top = (i + 1) * 127 / n;
                 break;
             case Arrange::reverseLayers: { const int b = z.bottom; z.bottom = 128 - z.top; z.top = 128 - b; break; }

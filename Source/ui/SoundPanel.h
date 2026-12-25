@@ -1,4 +1,6 @@
 #pragma once
+#include "ControllerButton.h"
+#include "Graphs.h"
 #include "SoundValue.h"
 #include "Waveform.h"
 
@@ -25,12 +27,26 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
-    void visibilityChanged() override { if (!isVisible()) listen(false); }
+    void visibilityChanged() override { if (!isVisible()) { listen(false); cutoffController.stopLearning(); resonanceController.stopLearning(); } }
 
 private:
     void setFolded(bool);
     void listen(bool down);
     void showChoices(SoundValue&);
+    void showFilterTypes();
+    void showFilterScope();
+    void changed() { if (onChange) onChange(); }
+
+    // The parts of the panel. Without room for all of them side by side, tabs choose one.
+    enum class Part { sample, envelope, filter };
+    void show(Part);
+    bool isShown(Part) const;
+    using Rows = std::vector<std::vector<juce::Component*>>;
+    juce::Rectangle<int> header(Part, juce::Rectangle<int>& area);
+    void placeValues(juce::Rectangle<int>& area, const Rows&);
+    void placeSample(juce::Rectangle<int>);
+    void placeEnvelope(juce::Rectangle<int>);
+    void placeFilter(juce::Rectangle<int>);
     template <typename F> void forEachValue(F&&);
     template <typename F> void forEachValue(F&&) const;
 
@@ -42,7 +58,10 @@ private:
     bool folded = false, enlarged = false, low = false, empty = true, missing = false, looping = false;
     int listening = -1;
     juce::String name, number, waveName;
-    juce::Rectangle<int> nameArea, numberArea, waveNameArea, noteArea, modesArea;
+    enum class Layout { allParts, tabs, sampleOnly } layout = Layout::allParts;
+    Part part = Part::sample; // chosen with the tabs
+    juce::Rectangle<int> nameArea, numberArea, waveNameArea, tabsArea, modesArea;
+    std::array<juce::Rectangle<int>, 3> titles;
 
     FlatButton play { "Listen", FlatButton::Style::round, FlatButton::Icon::play };
     FlatButton mute { "M" }, solo { "S" };
@@ -56,6 +75,14 @@ private:
     Waveform waveform;
     FlatButton reverse { "Reverse" }, snap { "Snap to zero" }, enlarge { "Enlarge the waveform", FlatButton::Style::plain, FlatButton::Icon::enlarge };
     SoundValue start, end, loopStart, loopEnd, crossfade;
+    EnvelopeGraph envelope;
+    SoundValue attack, decay, sustain, release;
+    FilterGraph filter;
+    SoundValue cutoff, resonance;
+    ControllerButton cutoffController, resonanceController;
+    FlatButton filterPower { "Filter on", FlatButton::Style::plain, FlatButton::Icon::power }, filterType { "Filter type" }, filterScope { "Filter scope" };
+    FlatButton sampleTab { "Sample", FlatButton::Style::segment }, envelopeTab { "Envelope", FlatButton::Style::segment }, filterTab { "Filter", FlatButton::Style::segment };
+    std::array<FlatButton*, 3> tabs { &sampleTab, &envelopeTab, &filterTab }; // in the order of Part
     SoundValue output, choke, robin, voices, bend;
 
     std::optional<Value> shownValue;

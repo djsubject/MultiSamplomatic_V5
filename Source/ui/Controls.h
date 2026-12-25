@@ -3,11 +3,11 @@
 
 namespace ui
 {
-class FlatButton final : public juce::Button
+class FlatButton : public juce::Button
 {
 public:
     enum class Style { plain, solid, segment, round };
-    enum class Icon { none, undo, redo, minus, plus, close, play, foldDown, foldUp, enlarge, reduce };
+    enum class Icon { none, undo, redo, minus, plus, close, play, foldDown, foldUp, enlarge, reduce, power };
     explicit FlatButton(const juce::String& name, Style = Style::plain, Icon = Icon::none);
     void setTextColour(juce::Colour colour) { textColour = colour; repaint(); }
     void setIcon(Icon i) { if (std::exchange(icon, i) != i) repaint(); }

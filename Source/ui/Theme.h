@@ -24,6 +24,8 @@ public:
     void drawPopupMenuBackgroundWithOptions(juce::Graphics&, int width, int height, const juce::PopupMenu::Options&) override;
     int getPopupMenuBorderSizeWithOptions(const juce::PopupMenu::Options&) override { return 6; }
     void drawPopupMenuSectionHeader(juce::Graphics&, const juce::Rectangle<int>&, const juce::String&) override;
+    void drawCallOutBoxBackground(juce::CallOutBox&, juce::Graphics&, const juce::Path&, juce::Image&) override;
+    int getCallOutBoxBorderSize(const juce::CallOutBox&) override { return 16; }
     void drawCornerResizer(juce::Graphics&, int width, int height, bool over, bool dragging) override;
 };
 }

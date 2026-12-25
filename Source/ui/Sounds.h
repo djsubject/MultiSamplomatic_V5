@@ -1,6 +1,7 @@
 #pragma once
 #include "../PluginProcessor.h"
 #include <bitset>
+#include <optional>
 #include <vector>
 
 namespace ui
@@ -32,6 +33,15 @@ struct ValueRange
 const ValueRange& rangeOf(Value);
 
 inline bool isPosition(Value v) { return v >= Value::start && v <= Value::loopEnd; }
+inline bool isFilter(Value v) { return v == Value::cutoff || v == Value::resonance; }
+
+// A MIDI controller that moves the cutoff or the resonance of a filter.
+struct Controller
+{
+    int number = -1;             // -1 = none
+    int atZero = 0, atFull = 100; // percent of the value's travel at controller values 0 and 127
+    bool operator==(const Controller&) const = default;
+};
 
 // What a held or released key does to a sound.
 enum class PlayMode { held, oneShot, loop, loopThenTail };
@@ -75,14 +85,28 @@ public:
     void setReversed(bool reversed, const SlotSet& targets) { write(targets & all(), &Processor::Slot::reverse, reversed); }
     void clearSolos() { clear(&Processor::Slot::soloed); }
 
+    // Each sound has its own filter, or all sounds share one. Then every function below that takes a sound
+    // or several of them reads and changes the shared filter.
+    bool sharedFilter() const { return processor.globalFilterMode.load(); }
+    void shareFilter(bool);
+    bool filterOn(int slot) const;
+    void setFilterOn(bool, const SlotSet& targets);
+    int filterType(int slot) const; // 0..3: low-pass, high-pass, band-pass, notch
+    void setFilterType(int, const SlotSet& targets);
+    Controller controller(int slot, Value) const;
+    // Several calls with the same flag are one undo step.
+    void setControllerNumber(Value, int number, const SlotSet& targets, bool& recorded);
+    void setControllerRange(Value, int atZero, int atFull, const SlotSet& targets, bool& recorded);
+
     double get(int slot, Value) const;
     double seconds(int slot) const;              // length of the file, 0 = missing
     juce::Range<double> limits(int slot, Value) const; // the end stays behind the start, and the loop between them
 
     // Dragging moves every target by the same amount, so differences between sounds survive, and one
     // drag is one undo step. The reference is the sound under the mouse: only it snaps to round values.
-    void beginDrag(Value, const SlotSet& targets, int reference);
-    bool drag(double travel, bool fine = false); // travel since the last call, 1 = the whole range
+    // A point on a graph can move two values at once.
+    void beginDrag(Value, const SlotSet& targets, int reference, std::optional<Value> second = {});
+    bool drag(double travel, bool fine = false, double secondTravel = 0.0); // since the last call, 1 = the whole range
 
     // For positions, the travel is a part of the reference's file, and every sound moves by the same time.
     // On the waveform a marker of one sound goes to a place in the file, or to a zero crossing of all channels
@@ -100,6 +124,7 @@ public:
     bool setAll(Value, double value, const SlotSet& targets);
     bool setTime(Value position, double seconds, const SlotSet& targets); // typed positions
     bool reset(Value v, const SlotSet& targets) { return setAll(v, rangeOf(v).initial, targets); }
+    void reset(const std::vector<Value>&, const SlotSet& targets); // in one undo step
     bool arrange(Arrange, const SlotSet& targets);
 
     PlayMode playMode(int slot) const;
@@ -129,13 +154,25 @@ private:
     std::array<unsigned int, (size_t)Processor::numSlots> playedBefore {};
     int focus = -1;
 
+    SlotSet holders(Value, const SlotSet& targets) const; // a shared filter is one value, not one for each sound
+    template <typename T, typename Where> bool store(const SlotSet& targets, T value, bool& recorded, Where&&);
+    std::atomic<int>& controllerNumber(int slot, Value) const;
+    std::atomic<int>& controllerRange(int slot, Value) const;
+
     double limited(int slot, Value, double) const;
-    bool dragPositions(double travel);
 
     struct Start { int slot; double value; };
-    Value dragged = Value::level;
-    std::vector<Start> starts; // the reference comes first
-    double travelled = 0.0, loopLength = 0.0;
+    struct Drag
+    {
+        Value value = Value::level;
+        std::vector<Start> starts; // the reference comes first
+        double travelled = 0.0;
+    };
+    Drag startOf(Value, const SlotSet& targets, int reference) const;
+    bool move(Drag&, double travel, bool fine);
+    bool movePositions(Drag&, double travel);
+    Drag first, second;
+    double loopLength = 0.0;
     std::vector<Zone> zoneStarts;
     int zoneEdges = none;
     bool copying = false; // copies are still to be made

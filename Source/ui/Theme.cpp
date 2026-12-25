@@ -52,6 +52,12 @@ void Theme::drawPopupMenuSectionHeader(juce::Graphics& g, const juce::Rectangle<
     g.drawText(name, area.reduced(12, 0), juce::Justification::centredLeft, true);
 }
 
+void Theme::drawCallOutBoxBackground(juce::CallOutBox&, juce::Graphics& g, const juce::Path& path, juce::Image&)
+{
+    g.setColour(colours::raised); g.fillPath(path);
+    g.setColour(juce::Colours::black); g.strokePath(path, juce::PathStrokeType(1.0f));
+}
+
 void Theme::drawCornerResizer(juce::Graphics& g, int width, int height, bool over, bool dragging)
 {
     g.setColour(over || dragging ? colours::textSoft : colours::textDim.withAlpha(0.6f));

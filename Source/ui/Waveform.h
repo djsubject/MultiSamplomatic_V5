@@ -7,7 +7,7 @@ namespace ui
 // The sample of the focused sound, with its trim and loop points. The markers stand at places in the file,
 // so they do not move when the sound is reversed. The visible part is remembered for each file, as in the
 // classic window.
-class Waveform final : public juce::Component, public juce::TooltipClient
+class Waveform final : public juce::Component, public juce::TooltipClient, private juce::Timer
 {
 public:
     Waveform(Processor&, Sounds&);
@@ -49,6 +49,9 @@ private:
     void chooseView();
     void showMenu(juce::Point<float>);
 
+    void timerCallback() override { if (!showPlaying()) stopTimer(); }
+    bool showPlaying(); // moves the lines of the voices that play this sound; false without any
+
     void measure(const Sample&);
     juce::Range<float> peaks(int from, int to) const; // of all channels together
     void drawShape(juce::Graphics&, float left, float right, juce::Colour) const;
@@ -68,6 +71,9 @@ private:
     std::weak_ptr<const Processor::SampleData> measured;
     std::vector<juce::Range<float>> blocks;  // of the whole file, so that a long one is read only once
     std::vector<juce::Range<float>> columns; // of the visible part, one for each pixel
+
+    struct PlayLine { float place, x; bool released; bool operator==(const PlayLine&) const = default; };
+    std::vector<PlayLine> playLines;
 
     Part part = Part::nothing; // under the mouse, or being dragged
     enum class Gesture { none, edit, scroll } gesture = Gesture::none;

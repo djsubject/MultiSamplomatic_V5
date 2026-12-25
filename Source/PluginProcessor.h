@@ -176,6 +176,10 @@ public:
     std::array<std::atomic<bool>, numSlots> activeSlotVoices {};
     std::atomic<int> voiceCount { 0 };            // playing now, fading ones included
     std::atomic<bool> sustainPedalDown { false }; // on any MIDI channel
+    // Where a voice was in its file at the end of the last block, 0..1.
+    static constexpr int maxVoices = 64;
+    struct PlayPosition { int slot = -1; float place = 0.0f; bool released = false; };
+    PlayPosition playPosition(int voice) const noexcept; // slot -1: the voice is silent
     // Fades out everything that sounds, whatever holds it. Safe to call from any thread: the audio
     // thread does it at the start of its next block. Notes that arrive later play normally.
     void stopAllNotes() noexcept { stopRequested.store(true); }
@@ -333,7 +337,8 @@ private:
     static constexpr size_t maxUndoSteps = 20;
     static constexpr size_t maxUndoRetainedAudioBytes = 256u * 1024u * 1024u;
     std::array<Slot, numSlots> slots;
-    std::array<Voice, 64> voices;
+    std::array<Voice, maxVoices> voices;
+    std::array<std::atomic<juce::uint64>, maxVoices> playPositions {}; // each in one piece, so that its parts belong together
     using PitchShifters = std::array<PitchShifter, 64>; // shared by the voices
     std::unique_ptr<PitchShifters> pitchShifters; // null while playing classic; swapped under the callback lock
     std::atomic<int> pitchMode { classicPitchMode };

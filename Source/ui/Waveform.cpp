@@ -1,6 +1,7 @@
 #include "Waveform.h"
 #include "Controls.h"
 #include "Names.h"
+#include <algorithm>
 #include <cmath>
 
 namespace ui
@@ -38,6 +39,29 @@ void Waveform::update()
         repaint();
     }
     chooseView();
+    // While the sound plays, its lines move more often than the rest of the window.
+    if (!isTimerRunning() && showPlaying()) startTimerHz(30);
+}
+
+bool Waveform::showPlaying()
+{
+    std::vector<PlayLine> now;
+    if (const int slot = sounds.focused(); slot >= 0 && isShowing())
+        for (int i = 0; i < Processor::maxVoices; ++i)
+            if (const auto p = processor.playPosition(i); p.slot == slot)
+                now.push_back({ p.place, std::round(xOf(p.place) * 2.0f) / 2.0f, p.released });
+    // Only the narrow strips where a line was or will be are painted again.
+    const auto refresh = [this](const std::vector<PlayLine>& lines, const std::vector<PlayLine>& others)
+    {
+        for (const auto& l : lines)
+            if (l.x > -2.0f && l.x < (float)getWidth() + 2.0f
+                && std::none_of(others.begin(), others.end(), [&](const PlayLine& o) { return juce::exactlyEqual(o.x, l.x) && o.released == l.released; }))
+                repaint((int)std::floor(l.x) - 1, 0, 4, getHeight());
+    };
+    refresh(playLines, now);
+    refresh(now, playLines);
+    playLines = std::move(now);
+    return !playLines.empty();
 }
 
 // The part last seen of this file, or always the trimmed part if the project says so.
@@ -146,21 +170,27 @@ void Waveform::drawShape(juce::Graphics& g, float left, float right, juce::Colou
     const int length = s->audio.getNumSamples();
     const double visible = view.width * length;
 
+    // A moving line repaints a few pixels at a time, so leave out what is not visible in them.
+    const auto clip = g.getClipBounds();
+
     if (visible > 4.0 * getWidth())
     {
         juce::Path p;
-        for (size_t x = 0; x < columns.size(); ++x)
+        const int from = juce::jmax(0, clip.getX() - 2), to = juce::jmin((int)columns.size(), clip.getRight() + 3);
+        if (from >= to) return;
+        for (int x = from; x < to; ++x)
         {
-            const float y = middle - columns[x].getEnd() * scale - 0.6f;
-            if (x == 0) p.startNewSubPath(0.0f, y); else p.lineTo((float)x, y);
+            const float y = middle - columns[(size_t)x].getEnd() * scale - 0.6f;
+            if (x == from) p.startNewSubPath((float)x, y); else p.lineTo((float)x, y);
         }
-        for (size_t x = columns.size(); x-- > 0;) p.lineTo((float)x, middle - columns[x].getStart() * scale + 0.6f);
+        for (int x = to; --x >= from;) p.lineTo((float)x, middle - columns[(size_t)x].getStart() * scale + 0.6f);
         p.closeSubPath();
         g.fillPath(p);
         return;
     }
     // Close enough for the samples themselves. They stand where trimming and snapping count them.
-    const int first = juce::jlimit(0, length - 1, (int)std::floor(view.start * length)), end = juce::jlimit(first, length - 1, (int)std::ceil((view.start + view.width) * length));
+    const int first = juce::jlimit(0, length - 1, (int)std::floor((view.start + view.width * (clip.getX() - 4) / getWidth()) * length) - 1);
+    const int end = juce::jlimit(first, length - 1, (int)std::ceil((view.start + view.width * (clip.getRight() + 4) / getWidth()) * length) + 1);
     const bool dots = getWidth() / visible >= 6.0;
     for (int c = 0; c < s->audio.getNumChannels(); ++c)
     {
@@ -226,6 +256,11 @@ void Waveform::paint(juce::Graphics& g)
             g.setColour(juce::Colour(0xff201703)); g.setFont(font(11.0f, true));
             g.drawText(text, visibleBar, juce::Justification::centred, false);
         }
+    }
+    for (const auto& l : playLines)
+    {
+        g.setColour(juce::Colours::white.withAlpha(l.released ? 0.4f : 1.0f));
+        g.fillRect(std::round(xOf(l.place) * 2.0f) / 2.0f, 0.0f, 1.5f, height);
     }
     for (const bool left : { true, false })
     {

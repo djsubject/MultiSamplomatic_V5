@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <cstdint>
@@ -547,6 +548,7 @@ void MultiSamplomaticAudioProcessor::prepareToPlay(double sampleRate, int)
     keyboardRequest.store(0);
     sustainPedals = 0;
     voiceCount.store(0);
+    for (auto& p : playPositions) p.store(0);
     sustainPedalDown.store(false);
     stopRequested.store(false);
     pendingAuditionSlot.store(-1);
@@ -1814,14 +1816,32 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
         handleMidiEvent(*event, cancelAudition);
 
     int count = 0;
-    for (const auto& voice : voices)
+    for (size_t i = 0; i < voices.size(); ++i)
+    {
+        const auto& voice = voices[i];
+        juce::uint64 packed = 0;
         if (voice.active && voice.slot >= 0 && voice.slot < numSlots)
         {
             activeSlotVoices[(size_t)voice.slot].store(true, std::memory_order_relaxed);
             ++count;
+            const auto* sample = slots[(size_t)voice.slot].sample.get();
+            const int length = sample != nullptr ? sample->audio.getNumSamples() : 0;
+            // Until its pitch shifter takes over, a transposed note is heard at another place.
+            const double position = voice.keepsLength && voice.shiftMix < 0.5f && voice.playedDirect ? voice.directPosition : voice.position;
+            const float place = length > 0 ? (float)juce::jlimit(0.0, 1.0, position / length) : 0.0f;
+            const bool released = voice.stage == 4 || voice.terminationRemaining > 0;
+            packed = (juce::uint64)std::bit_cast<juce::uint32>(place) << 32 | (juce::uint64)(released ? 256 : 0) | (juce::uint64)(voice.slot + 1);
         }
+        playPositions[i].store(packed, std::memory_order_relaxed);
+    }
     voiceCount.store(count, std::memory_order_relaxed);
     sustainPedalDown.store(sustainPedals != 0, std::memory_order_relaxed);
+}
+
+MultiSamplomaticAudioProcessor::PlayPosition MultiSamplomaticAudioProcessor::playPosition(int voice) const noexcept
+{
+    const auto packed = playPositions[(size_t)voice].load(std::memory_order_relaxed);
+    return { (int)(packed & 255) - 1, std::bit_cast<float>((juce::uint32)(packed >> 32)), (packed & 256) != 0 };
 }
 
 juce::AudioProcessorEditor* MultiSamplomaticAudioProcessor::createEditor()

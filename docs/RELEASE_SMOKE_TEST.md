@@ -25,6 +25,7 @@ Final package smoke test pending. Use project copies and retain Alpha 8 as fallb
 - [ ] In the new window, drag files and a folder from Explorer over the map at different heights and over the rest of the window; verify that the zones match the preview, change the octave in the strip, and undo. Try a damaged file and more files than there are empty slots; verify that nothing changes.
 - [ ] In the new window, import several REAPER items with the listener running, without it, and with nothing selected; import from the script itself as well.
 - [ ] In the new window, save, change and open kits, undo opening, export with samples and open the moved folder; locate missing files from a folder and one by one, and replace the file of a sound.
+- [ ] In the new window, open the Mixer with a large kit: scroll with the wheel over the bars and verify that no value changes; drag, type and reset values of one and of several sounds, turn the wheel while a bar is held, choose outputs, groups and the round robin order, and verify one undo per change and the same values on the map and in the classic window.
 
 - [ ] Verify independent loops, WAV loop import and zero snap.
 - [ ] Verify choke, all RR modes, mute/solo and audition.

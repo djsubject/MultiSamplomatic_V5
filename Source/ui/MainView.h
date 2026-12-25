@@ -26,17 +26,14 @@ public:
 private:
     enum class Page { map, mixer, live };
 
-    // Holds the place of the pages that are not built yet.
+    // Holds the place of the page that is not built yet.
     class Placeholder final : public juce::Component
     {
     public:
         Placeholder();
-        void setPage(Page);
         void paint(juce::Graphics&) override;
         void resized() override;
         FlatButton classic { "Open the classic window", FlatButton::Style::solid };
-    private:
-        juce::String heading, details;
     };
 
     void timerCallback() override;

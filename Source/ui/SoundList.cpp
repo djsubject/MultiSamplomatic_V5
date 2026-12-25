@@ -8,7 +8,7 @@ namespace ui
 {
 namespace
 {
-    constexpr int searchHeight = 36, scrollBarWidth = 8;
+    constexpr int searchHeight = 36, scrollBarWidth = 8, headerHeight = 26, searchWidth = 224;
     constexpr float nameSize = 13.0f, keySize = 12.0f;
     constexpr juce::uint32 scrollPause = 500; // ms, so that fast playing does not make the list jump
     const juce::Colour onRed { 0xff2a0b08 }, onAmber { 0xff2b1e02 };
@@ -40,9 +40,10 @@ SoundList::SoundList(Processor& p, Sounds& s) : processor(p), sounds(s)
     viewport.setViewedComponent(&rows, false);
     viewport.setScrollBarsShown(true, false);
     viewport.setScrollBarThickness(scrollBarWidth);
-    viewport.setSingleStepSizes(Rows::rowHeight, Rows::rowHeight);
+    viewport.setSingleStepSizes(rows.rowHeight(), rows.rowHeight());
     viewport.setWantsKeyboardFocus(false); // the arrows select, see MainView
     rows.setMouseClickGrabsKeyboardFocus(false); // it would go to the search
+    columns.onChange = [this] { update(); if (onChange) onChange(); };
     addAndMakeVisible(search);
     addChildComponent(clearSearch);
     addAndMakeVisible(viewport);
@@ -52,6 +53,21 @@ void SoundList::startSearch()
 {
     search.grabKeyboardFocus();
     search.selectAll();
+}
+
+void SoundList::showMixer(bool shouldShow)
+{
+    if (mixer == shouldShow) return;
+    columns.release();
+    // The same sounds stay in view, although the rows have another height.
+    const double top = (double)viewport.getViewPositionY() / rows.rowHeight();
+    mixer = shouldShow;
+    viewport.setSingleStepSizes(rows.rowHeight(), rows.rowHeight());
+    resized();
+    update();
+    viewport.setViewPosition(0, juce::roundToInt(top * rows.rowHeight()));
+    rows.repaint();
+    repaint();
 }
 
 void SoundList::showValue(std::optional<Value> value, bool selectedOnly)
@@ -84,7 +100,9 @@ void SoundList::searchChanged()
 
 void SoundList::visibilityChanged()
 {
-    if (isVisible()) update(); else sounds.leaveOut({});
+    if (isVisible()) { update(); return; }
+    columns.release();
+    sounds.leaveOut({});
 }
 
 // Notes, undo, the map and the classic window change things without telling this view.
@@ -111,7 +129,8 @@ void SoundList::update()
         now[(size_t)i] = { sample.get(), s.lowKey.load(), s.highKey.load(), sounds.isSelected(i), sample->audio.getNumSamples() == 0,
                            s.muted.load(), s.soloed.load(), s.muted.load(), processor.activeSlotVoices[(size_t)i].load(),
                            valueShown && sounds.isSelected(i) ? sounds.get(i, *valueShown) : 0.0,
-                           valueShown && isPosition(*valueShown) ? sounds.seconds(i) : 1.0 };
+                           valueShown && isPosition(*valueShown) ? sounds.seconds(i) : 1.0,
+                           mixer ? columns.look(i) : MixerColumns::Look() };
         soloed = soloed || s.soloed.load();
         ++count;
         if (onlySelected) { if (sounds.isSelected(i)) nowShown.push_back(i); }
@@ -129,7 +148,7 @@ void SoundList::update()
     if (nowShown != shown)
     {
         shown = std::move(nowShown);
-        rows.setSize(rows.getWidth(), (int)shown.size() * Rows::rowHeight);
+        rows.setSize(rows.getWidth(), (int)shown.size() * rows.rowHeight());
         rows.repaint();
         repaint();
     }
@@ -150,7 +169,7 @@ void SoundList::reveal(int slot)
     const auto it = std::find(shown.begin(), shown.end(), slot);
     if (it == shown.end()) return;
     // As little as possible, but with the neighbours in view.
-    const auto area = rows.rowArea((int)(it - shown.begin())).expanded(0, Rows::rowHeight);
+    const auto area = rows.rowArea((int)(it - shown.begin())).expanded(0, rows.rowHeight());
     const int top = viewport.getViewPositionY(), height = viewport.getViewHeight();
     const int wanted = area.getY() < top ? area.getY() : area.getBottom() > top + height ? area.getBottom() - height : top;
     viewport.setViewPosition(0, wanted);
@@ -164,11 +183,14 @@ void SoundList::resized()
     clearSearch.setVisible(!onlySelected && !search.isEmpty());
     if (onlySelected) { viewport.setBounds(area.withTrimmedTop(4)); rows.setSize(area.getWidth() - scrollBarWidth, rows.getHeight()); return; }
     auto top = area.removeFromTop(searchHeight).withSizeKeepingCentre(area.getWidth(), 28);
+    if (mixer) top = top.withWidth(juce::jmin(searchWidth, top.getWidth()));
     clearSearch.setBounds(top.removeFromRight(32).reduced(2, 0));
     top.removeFromLeft(20);
     search.setBounds(top);
+    header = mixer ? area.removeFromTop(headerHeight).withTrimmedRight(scrollBarWidth) : juce::Rectangle<int>();
     viewport.setBounds(area);
-    rows.setSize(area.getWidth() - scrollBarWidth, (int)shown.size() * Rows::rowHeight);
+    if (mixer) columns.layOut(area.getWidth() - scrollBarWidth);
+    rows.setSize(area.getWidth() - scrollBarWidth, (int)shown.size() * rows.rowHeight());
 }
 
 void SoundList::paint(juce::Graphics& g)
@@ -181,10 +203,13 @@ void SoundList::paint(juce::Graphics& g)
     g.setColour(colours::textDim);
     g.strokePath(glass, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded),
                  juce::AffineTransform::translation(10.0f, (float)searchHeight / 2.0f - 8.0f));
-    if (shown.empty() && total > 0)
+    if (mixer) columns.paintHeader(g, header);
+    if (shown.empty() && (total > 0 || mixer))
     {
+        g.setColour(colours::textDim);
         g.setFont(font(nameSize));
-        g.drawText("No sound has this name", getLocalBounds().withTrimmedTop(searchHeight).removeFromTop(48), juce::Justification::centred, true);
+        g.drawText(total > 0 ? "No sound has this name" : "No sounds yet. Drop files here, or choose Add sounds",
+                   getLocalBounds().withTrimmedTop(juce::jmax(searchHeight, header.getBottom())).removeFromTop(48), juce::Justification::centred, true);
     }
 }
 
@@ -195,12 +220,11 @@ void SoundList::paintValue(juce::Graphics& g, juce::Rectangle<int> row, const Lo
     // Choices such as an output are not more or less, so they get no bar.
     if (v != Value::output && v != Value::choke && v != Value::robin)
     {
-        const bool twoSided = v == Value::pan || v == Value::pitch || v == Value::velocity;
-        const float at = (float)rangeOf(v).toTravel(l.value), from = twoSided ? juce::jmin(at, 0.5f) : 0.0f, to = twoSided ? juce::jmax(at, 0.5f) : at;
+        const auto bar = barOf(v, l.value);
         const auto area = row.toFloat().reduced(0.0f, 2.0f);
         g.setColour(colours::accent.withAlpha(0.3f));
-        g.fillRoundedRectangle(area.withX(area.getX() + from * area.getWidth()).withWidth(juce::jmax(2.0f, (to - from) * area.getWidth())), 3.0f);
-        if (twoSided) { g.setColour(juce::Colours::white.withAlpha(0.25f)); g.fillRect(area.withX(area.getCentreX()).withWidth(1.0f)); }
+        g.fillRoundedRectangle(area.withX(area.getX() + bar.getStart() * area.getWidth()).withWidth(juce::jmax(2.0f, bar.getLength() * area.getWidth())), 3.0f);
+        if (isTwoSided(v)) { g.setColour(juce::Colours::white.withAlpha(0.25f)); g.fillRect(area.withX(area.getCentreX()).withWidth(1.0f)); }
     }
     g.setColour(colours::text);
     g.setFont(font(keySize));
@@ -216,12 +240,13 @@ SoundList::Rows::Rows(SoundList& l) : list(l)
 
 juce::Rectangle<int> SoundList::Rows::buttonArea(int row, Part part) const
 {
+    if (list.mixer) return list.columns.area(rowArea(row), MixerColumns::buttons).withSizeKeepingCentre(46, 20).withWidth(22).translated(part == Part::solo ? 24 : 0, 0);
     return rowArea(row).withTrimmedRight(4).removeFromRight(46).withSizeKeepingCentre(46, 20).withWidth(22).translated(part == Part::solo ? 24 : 0, 0);
 }
 
 SoundList::Rows::Part SoundList::Rows::partAt(juce::Point<int> p) const
 {
-    const int row = p.y / rowHeight;
+    const int row = p.y / rowHeight();
     if (!getLocalBounds().contains(p) || row >= (int)list.shown.size()) return Part::none;
     return buttonArea(row, Part::mute).contains(p) ? Part::mute : buttonArea(row, Part::solo).contains(p) ? Part::solo : Part::name;
 }
@@ -229,11 +254,13 @@ SoundList::Rows::Part SoundList::Rows::partAt(juce::Point<int> p) const
 void SoundList::Rows::hover(juce::Point<int> p)
 {
     const auto part = partAt(p);
-    const int row = part == Part::none ? -1 : p.y / rowHeight;
-    if (row == hovered && part == hoveredPart) return;
+    const int row = part == Part::none ? -1 : p.y / rowHeight();
+    const auto column = list.mixer && part == Part::name ? list.columns.at(p.x) : MixerColumns::name;
+    if (row == hovered && part == hoveredPart && column == hoveredColumn) return;
     for (const int changed : { hovered, row }) if (changed >= 0) repaint(rowArea(changed));
     hovered = row;
     hoveredPart = part;
+    if (std::exchange(hoveredColumn, column) != column) setMouseCursor(MixerColumns::cursor(column));
 }
 
 juce::String SoundList::Rows::getTooltip()
@@ -241,6 +268,7 @@ juce::String SoundList::Rows::getTooltip()
     if (hovered < 0 || hovered >= (int)list.shown.size()) return {};
     if (hoveredPart == Part::mute) return "Mute. Shift-click clears all mutes";
     if (hoveredPart == Part::solo) return "Solo. Shift-click clears all solos";
+    if (MixerColumns::isValue(hoveredColumn)) return MixerColumns::tooltip(hoveredColumn);
     const int slot = list.shown[(size_t)hovered];
     return "Slot " + juce::String(slot + 1) + ": " + list.names[(size_t)slot].text + (list.looks[(size_t)slot].missing ? ", file missing" : "");
 }
@@ -262,15 +290,34 @@ void SoundList::Rows::mouseDown(const juce::MouseEvent& e)
     const bool shift = e.mods.isShiftDown();
     if (hoveredPart == Part::mute) { if (shift) list.sounds.clearMutes(); else list.sounds.toggleMute(slot); }
     else if (hoveredPart == Part::solo) { if (shift) list.sounds.clearSolos(); else list.sounds.toggleSolo(slot); }
+    else if (MixerColumns::isValue(hoveredColumn))
+    {
+        // A value of a sound outside the selection belongs to that sound alone.
+        if (list.sounds.isSelected(slot)) list.sounds.focusOn(slot); else list.sounds.click(slot, false, false, list.sounds.found());
+        list.focus = list.sounds.focused(); // the row stays under the mouse, also for a double-click
+        list.scrollToFocus = false;
+        list.columns.press(e, hoveredColumn, list.columns.area(rowArea(hovered), hoveredColumn));
+    }
     else list.sounds.click(slot, e.mods.isCtrlDown(), shift, list.sounds.found());
     list.update();
+}
+
+void SoundList::Rows::mouseDoubleClick(const juce::MouseEvent& e)
+{
+    if (hovered < 0 || !e.mods.isLeftButtonDown() || e.mods.isCtrlDown() || !MixerColumns::isValue(hoveredColumn)) return;
+    list.columns.type(hoveredColumn, list.columns.area(rowArea(hovered), hoveredColumn));
+}
+
+void SoundList::Rows::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (!list.columns.turnWheel(e, wheel)) juce::Component::mouseWheelMove(e, wheel);
 }
 
 void SoundList::Rows::paint(juce::Graphics& g)
 {
     const auto clip = g.getClipBounds();
-    const int last = juce::jmin((int)list.shown.size() - 1, (clip.getBottom() - 1) / rowHeight);
-    for (int row = juce::jmax(0, clip.getY() / rowHeight); row <= last; ++row)
+    const int last = juce::jmin((int)list.shown.size() - 1, (clip.getBottom() - 1) / rowHeight());
+    for (int row = juce::jmax(0, clip.getY() / rowHeight()); row <= last; ++row)
     {
         const auto slot = (size_t)list.shown[(size_t)row];
         const auto& l = list.looks[slot];
@@ -286,25 +333,36 @@ void SoundList::Rows::paint(juce::Graphics& g)
 
         const bool showsValue = list.valueShown && l.selected;
         if (showsValue) list.paintValue(g, area, l);
+        const auto whole = area;
         area = area.withTrimmedLeft(24).withTrimmedRight(6);
         if (showsValue) area.removeFromRight((int)std::ceil(textWidth(textOf(*list.valueShown, l.value, l.seconds), keySize)) + 2);
-        else if (over || l.muted || l.soloed)
+        else if (over || l.muted || l.soloed || list.mixer)
         {
             for (const auto part : { Part::mute, Part::solo })
             {
                 const bool mute = part == Part::mute, on = mute ? l.muted : l.soloed;
-                if (!on && !over) continue;
+                if (!on && !over && !list.mixer) continue;
                 const auto button = buttonArea(row, part);
                 if (on || hoveredPart == part) { g.setColour(!on ? colours::strong : mute ? colours::red : colours::amber); g.fillRoundedRectangle(button.toFloat(), 4.0f); }
-                g.setColour(!on ? colours::textSoft : mute ? onRed : onAmber);
+                g.setColour(!on ? (over ? colours::textSoft : colours::textDim) : mute ? onRed : onAmber);
                 g.setFont(font(11.0f, true));
                 g.drawText(mute ? "M" : "S", button, juce::Justification::centred, false);
             }
             area.removeFromRight(46);
         }
-        else
+        const auto keys = l.low == l.high ? noteName(l.low) : noteName(l.low) + juce::String::charToString(0x2013) + noteName(l.high);
+        if (list.mixer)
         {
-            const auto keys = l.low == l.high ? noteName(l.low) : noteName(l.low) + juce::String::charToString(0x2013) + noteName(l.high);
+            const auto place = [&](MixerColumns::Column c) { return list.columns.area(whole, c); };
+            list.columns.paint(g, whole, l.columns, over ? hoveredColumn : MixerColumns::name);
+            g.setColour(colours::textDim);
+            g.setFont(font(keySize));
+            if (const auto at = place(MixerColumns::slot); !at.isEmpty()) g.drawText(juce::String((int)slot + 1), at, juce::Justification::centredLeft, false);
+            if (const auto at = place(MixerColumns::keys); !at.isEmpty()) g.drawText(keys, at, juce::Justification::centredLeft, false);
+            area = place(MixerColumns::name).withTrimmedRight(-6);
+        }
+        else if (!showsValue && !over && !l.muted && !l.soloed)
+        {
             g.setColour(l.selected ? colours::textSoft : colours::textDim);
             g.setFont(font(keySize));
             g.drawText(keys, area.removeFromRight((int)std::ceil(textWidth(keys, keySize)) + 2), juce::Justification::centredRight, false);

@@ -1,4 +1,5 @@
 #include "SoundPanel.h"
+#include "SoundMenu.h"
 #include "Names.h"
 #include "../PluginEditor.h"
 
@@ -94,7 +95,7 @@ SoundPanel::SoundPanel(Processor& p, Sounds& s) : processor(p), sounds(s),
         v.onChange = [this] { changed(); };
         addChildComponent(v);
     });
-    for (auto* v : { &output, &choke, &robin }) { v->onMenu = [this, v] { showChoices(*v); }; v->setMouseCursor(juce::MouseCursor::PointingHandCursor); }
+    for (auto* v : { &output, &choke, &robin }) { v->onMenu = [this, v] { showGroupMenu(*v, v->getLocalBounds(), sounds, v->value, [this] { if (onChange) onChange(); }); }; v->setMouseCursor(juce::MouseCursor::PointingHandCursor); }
 
     for (auto* b : { &play, &mute, &solo, &fold }) addChildComponent(b);
     for (auto* b : { &mute, &solo }) b->setCompact();
@@ -257,38 +258,6 @@ void SoundPanel::showFilterScope()
         if (safe == nullptr || result == 0) return;
         safe->sounds.shareFilter(result == 2);
         safe->changed();
-    });
-}
-
-void SoundPanel::showChoices(SoundValue& v)
-{
-    constexpr int offId = 1, orderIds = 100;
-    const auto kind = v.value;
-    const auto targets = sounds.selected(); // a note played meanwhile can select another sound
-    const int now = (int)sounds.get(sounds.focused(), kind);
-    bool same = true;
-    for (int i = 0; i < Processor::numSlots; ++i) same = same && (!targets[(size_t)i] || (int)sounds.get(i, kind) == now);
-
-    juce::PopupMenu menu;
-    menu.setLookAndFeel(&getLookAndFeel());
-    menu.addSectionHeader(kind == Value::output ? "Stereo output" : kind == Value::choke ? "Choke group: cut each other off" : "Round robin group: take turns");
-    if (kind != Value::output) menu.addItem(offId, "Off", true, same && now == 0);
-    for (int i = 1; i <= 16; ++i) menu.addItem(offId + i, juce::String(i), true, same && now == i);
-    const int group = kind == Value::robin && same ? now : 0;
-    if (group > 0)
-    {
-        menu.addSeparator();
-        menu.addSectionHeader("Order in group " + juce::String(group));
-        const char* const orders[] { "Sequential", "Random", "Random, no repeat", "Shuffle" };
-        for (int i = 0; i < 4; ++i) menu.addItem(orderIds + i, orders[i], true, sounds.robinOrder(group) == i);
-    }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&v),
-        [safe = juce::Component::SafePointer<SoundPanel>(this), kind, targets, group](int result)
-    {
-        if (safe == nullptr || result == 0) return;
-        if (result >= orderIds) safe->sounds.setRobinOrder(group, result - orderIds);
-        else safe->sounds.setAll(kind, result - offId, targets);
-        if (safe->onChange) safe->onChange();
     });
 }
 

@@ -8,8 +8,6 @@ namespace
 {
     constexpr float textSize = 13.0f, labelSize = 12.5f;
     constexpr float halfTurn = 0.75f * juce::MathConstants<float>::pi; // from the middle to either end
-
-    bool startsInTheMiddle(Value v) { return v == Value::pan || v == Value::pitch || v == Value::velocity; }
 }
 
 SoundValue::SoundValue(Sounds& s, Value v, Style st, const juce::String& l) : value(v), sounds(s), style(st), label(l)
@@ -145,11 +143,8 @@ void SoundValue::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWhee
 {
     if (!held) { juce::Component::mouseWheelMove(e, wheel); return; }
     if (wheel.deltaY == 0.0f) return;
-    const auto& range = rangeOf(value);
     const bool fine = e.mods.isShiftDown();
-    double step = fine ? 0.002 : 0.02;
-    if (range.whole) step = 1.0 / (range.high - range.low);
-    else if (value == Value::pitch) step = (fine ? 0.01 : 1.0) / (range.high - range.low);
+    const double step = wheelStep(value, fine);
     move(wheel.deltaY > 0.0f ? step : -step, fine);
 }
 
@@ -211,7 +206,7 @@ void SoundValue::paintKnob(juce::Graphics& g)
         g.setColour(colour);
         g.strokePath(p, juce::PathStrokeType(3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     };
-    const float now = angle(look.value), zero = startsInTheMiddle(value) ? 0.0f : -halfTurn;
+    const float now = angle(look.value), zero = isTwoSided(value) ? 0.0f : -halfTurn;
     arc(-halfTurn, halfTurn, colours::strong);
     if (look.mixed) arc(angle(look.lowest), angle(look.highest), colours::accent.withAlpha(0.35f)); // where the others are
     if (std::abs(now - zero) > 0.01f) arc(juce::jmin(zero, now), juce::jmax(zero, now), colours::accent);

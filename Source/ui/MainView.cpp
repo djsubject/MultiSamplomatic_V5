@@ -25,13 +25,6 @@ MainView::Placeholder::Placeholder()
     addAndMakeVisible(classic);
 }
 
-void MainView::Placeholder::setPage(Page p)
-{
-    heading = p == Page::mixer ? "The mixer will be here" : "The live view will be here";
-    details = "This window is a preview. Until it is finished, edit sounds in the classic window.";
-    repaint();
-}
-
 void MainView::Placeholder::resized()
 {
     classic.setBounds(getLocalBounds().withSizeKeepingCentre(classic.idealWidth(), 30).translated(0, 48));
@@ -42,9 +35,9 @@ void MainView::Placeholder::paint(juce::Graphics& g)
     g.fillAll(colours::well);
     auto area = getLocalBounds().withSizeKeepingCentre(getWidth() - 32, 60).translated(0, -16);
     g.setColour(colours::text); g.setFont(font(20.0f, true));
-    g.drawText(heading, area.removeFromTop(32), juce::Justification::centred, true);
+    g.drawText("The live view will be here", area.removeFromTop(32), juce::Justification::centred, true);
     g.setColour(colours::textSoft); g.setFont(font(13.0f));
-    g.drawText(details, area.removeFromTop(24), juce::Justification::centred, true);
+    g.drawText("This window is a preview. Until it is finished, use the map or the classic window.", area.removeFromTop(24), juce::Justification::centred, true);
 }
 
 MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAndFeel) : processor(p), theme(lookAndFeel)
@@ -132,6 +125,7 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     adding.onAdded = kits.onNewSounds = reaper.onAdded = [this] { newSoundsShown(); };
     strip.onChange = [this] { strip.setVisible(strip.isOpen()); resized(); };
     panel.onChange = [this] { refresh(); };
+    soundList.onChange = [this] { refresh(); };
     panel.onFold = [this] { resized(); };
 
     showPage(Page::map);
@@ -147,8 +141,9 @@ void MainView::showPage(Page p)
     mapButton.setToggleState(p == Page::map, juce::dontSendNotification);
     mixerButton.setToggleState(p == Page::mixer, juce::dontSendNotification);
     liveButton.setToggleState(p == Page::live, juce::dontSendNotification);
-    placeholder.setPage(p);
-    placeholder.setVisible(p != Page::map);
+    placeholder.setVisible(p == Page::live);
+    soundList.showValue({}, false); // these belong to the panel
+    soundList.showMixer(p == Page::mixer);
     panel.setVisible(p == Page::map);
     resized();
 }
@@ -210,8 +205,8 @@ bool MainView::keyPressed(const juce::KeyPress& key)
         undoOrRedo(mods.isShiftDown()); // consumed even with nothing to undo, so that the host does not undo instead
         return true;
     }
-    if (key == juce::KeyPress::escapeKey) return keyMap.cancelGesture() || panel.cancelGesture();
-    if (key == juce::KeyPress::deleteKey && keyMap.isVisible()) { sounds.remove(sounds.selected()); refresh(); return true; }
+    if (key == juce::KeyPress::escapeKey) return keyMap.cancelGesture() || panel.cancelGesture() || soundList.cancelGesture();
+    if (key == juce::KeyPress::deleteKey && (keyMap.isVisible() || page == Page::mixer)) { sounds.remove(sounds.selected()); refresh(); return true; }
     if (page == Page::live) return false;
     const bool commandOnly = mods.isCtrlDown() && !mods.isAltDown() && !mods.isShiftDown();
     if (commandOnly && (key.getKeyCode() == 'A' || key.getKeyCode() == 'a')) { sounds.select(sounds.found()); refresh(); return true; }
@@ -292,7 +287,7 @@ void MainView::timerCallback()
 {
     if (!isShowing()) return;
     // Playing never takes the selection away from something that is being changed with the mouse.
-    sounds.follow(processor.midiFollowSelection.load() && page != Page::live && !panel.isTyping()
+    sounds.follow(processor.midiFollowSelection.load() && page != Page::live && !panel.isTyping() && !soundList.isBusy()
                   && (keyMap.isPlaying() || !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()));
     // The project has changed when a MIDI controller has moved a filter or the master.
     if (const auto now = processor.filterChangeSerial.load(); std::exchange(filterChanges, now) != now) processor.notifyStateChanged();
@@ -319,8 +314,9 @@ void MainView::resized()
     strip.setBounds(area.withTop(area.getBottom() - Strip::height)); // on the map page, above the panel
     placeholder.setBounds(strip.isOpen() ? area.withTrimmedBottom(Strip::height) : area);
     keyMap.setVisible(page == Page::map && !panel.isEnlarged());
-    soundList.setVisible(keyMap.isVisible() && getWidth() >= narrowWindow);
-    if (soundList.isVisible()) soundList.setBounds(area.removeFromLeft(getWidth() < mediumWindow ? 190 : 232));
+    soundList.setVisible(page == Page::mixer || (keyMap.isVisible() && getWidth() >= narrowWindow));
+    if (page == Page::mixer) soundList.setBounds(placeholder.getBounds());
+    else if (soundList.isVisible()) soundList.setBounds(area.removeFromLeft(getWidth() < mediumWindow ? 190 : 232));
     const int panelHeight = panel.idealHeight(getHeight());
     panel.setBounds(panel.isEnlarged() ? area : area.removeFromBottom(panelHeight));
     if (page == Page::map && strip.isOpen())

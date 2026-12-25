@@ -45,6 +45,8 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ui/KitFiles.h
     Source/ui/MainView.cpp
     Source/ui/MainView.h
+    Source/ui/Mixer.cpp
+    Source/ui/Mixer.h
     Source/ui/Names.cpp
     Source/ui/Names.h
     Source/ui/NoteMap.cpp

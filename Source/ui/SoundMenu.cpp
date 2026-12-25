@@ -64,4 +64,35 @@ void showSoundMenu(juce::Component& target, Sounds& sounds)
         else sounds.arrange((Arrange)(result - idOf((Arrange)0)), targets);
     });
 }
+
+void showGroupMenu(juce::Component& target, juce::Rectangle<int> area, Sounds& sounds, Value kind, std::function<void()> onChange)
+{
+    constexpr int offId = 1, orderIds = 100;
+    const auto targets = sounds.selected(); // a note played meanwhile can select another sound
+    const int now = (int)sounds.get(sounds.focused(), kind);
+    bool same = true;
+    for (int i = 0; i < Processor::numSlots; ++i) same = same && (!targets[(size_t)i] || (int)sounds.get(i, kind) == now);
+
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&target.getLookAndFeel());
+    menu.addSectionHeader(kind == Value::output ? "Stereo output" : kind == Value::choke ? "Choke group: cut each other off" : "Round robin group: take turns");
+    if (kind != Value::output) menu.addItem(offId, "Off", true, same && now == 0);
+    for (int i = 1; i <= 16; ++i) menu.addItem(offId + i, juce::String(i), true, same && now == i);
+    const int group = kind == Value::robin && same ? now : 0;
+    if (group > 0)
+    {
+        menu.addSeparator();
+        menu.addSectionHeader("Order in group " + juce::String(group));
+        const char* const orders[] { "Sequential", "Random", "Random, no repeat", "Shuffle" };
+        for (int i = 0; i < 4; ++i) menu.addItem(orderIds + i, orders[i], true, sounds.robinOrder(group) == i);
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target).withTargetScreenArea(target.localAreaToGlobal(area)),
+        [safe = juce::Component::SafePointer<juce::Component>(&target), &sounds, kind, targets, group, onChange](int result)
+    {
+        if (safe == nullptr || result == 0) return;
+        if (result >= orderIds) sounds.setRobinOrder(group, result - orderIds);
+        else sounds.setAll(kind, result - offId, targets);
+        if (onChange) onChange();
+    });
+}
 }

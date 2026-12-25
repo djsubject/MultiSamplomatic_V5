@@ -32,7 +32,6 @@ public:
 private:
     void setFolded(bool);
     void listen(bool down);
-    void showChoices(SoundValue&);
     void showFilterTypes();
     void showFilterScope();
     void changed() { if (onChange) onChange(); }

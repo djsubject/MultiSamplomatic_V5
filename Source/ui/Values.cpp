@@ -156,4 +156,20 @@ std::optional<double> fromText(Value v, const juce::String& typed)
         default:             return n;
     }
 }
+
+bool isTwoSided(Value v) { return v == Value::pan || v == Value::pitch || v == Value::velocity; }
+
+juce::Range<float> barOf(Value v, double value)
+{
+    const float at = (float)rangeOf(v).toTravel(value);
+    return isTwoSided(v) ? juce::Range<float>::between(0.5f, at) : juce::Range<float>(0.0f, at);
+}
+
+double wheelStep(Value v, bool fine)
+{
+    const auto& range = rangeOf(v);
+    if (range.whole) return 1.0 / (range.high - range.low);
+    if (v == Value::pitch) return (fine ? 0.01 : 1.0) / (range.high - range.low);
+    return fine ? 0.002 : 0.02;
+}
 }

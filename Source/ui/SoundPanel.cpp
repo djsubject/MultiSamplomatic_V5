@@ -421,7 +421,7 @@ void SoundPanel::resized()
     const bool wide = area.getWidth() >= 620, open = !folded || enlarged;
     // Enlarged, the waveform keeps most of the height; the other parts need a row of their own below it.
     layout = enlarged ? (area.getWidth() >= 860 && getHeight() >= 480 ? Layout::allParts : Layout::sampleOnly)
-                      : area.getWidth() >= 976 ? Layout::allParts : Layout::tabs;
+                      : area.getWidth() >= 968 ? Layout::allParts : Layout::tabs;
     titles = {}; tabsArea = waveNameArea = {};
     const auto show = [](juce::Component& c, bool visible) { c.setVisible(visible); };
     const auto place = [](juce::Rectangle<int>& row, juce::Component& c, int width, int height, bool fromRight = false)

@@ -304,9 +304,10 @@ void MainView::resized()
     if (page != Page::map && strip.isOpen()) area.removeFromBottom(Strip::height);
     keyMap.setVisible(live || (page == Page::map && !panel.isEnlarged()));
     soundList.setVisible(page == Page::mixer || (page == Page::map && keyMap.isVisible() && getWidth() >= narrowWindow));
+    // The panel has the whole width of the window; the list stands only next to the map.
+    if (page == Page::map) panel.setBounds(panel.isEnlarged() ? area : area.removeFromBottom(panel.idealHeight(getHeight())));
     if (page == Page::mixer) soundList.setBounds(area);
     else if (soundList.isVisible()) soundList.setBounds(area.removeFromLeft(getWidth() < mediumWindow ? 190 : 232));
-    if (page == Page::map) panel.setBounds(panel.isEnlarged() ? area : area.removeFromBottom(panel.idealHeight(getHeight())));
     if (page == Page::map && strip.isOpen())
     {
         if (panel.isEnlarged()) panel.setBounds(panel.getBounds().withTrimmedBottom(Strip::height));

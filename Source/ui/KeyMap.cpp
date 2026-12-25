@@ -66,6 +66,23 @@ void KeyMap::setView(View v, bool tellHost)
 
 void KeyMap::showAll() { setView(fitted()); }
 
+void KeyMap::followFocus()
+{
+    const int slot = sounds.focused();
+    if (stage || slot == followed || followed == -2 || slot < 0 || gesture != Gesture::none || drop || !processor.mappingFollow.load()) return;
+    const auto& s = processor.getSlot(slot);
+    const auto v = view();
+    const float low = (float)s.lowKey.load(), high = (float)s.highKey.load() + 1.0f, end = v.start + v.span;
+    if (high - low <= v.span)
+    {
+        // The shortest way, with one more key at the side if there is room for it.
+        const float room = juce::jmin(1.0f, (v.span - (high - low)) / 2.0f);
+        if (low < v.start) setView({ low - room, v.span }, false);
+        else if (high > end) setView({ high + room - v.span, v.span }, false);
+    }
+    else if (high <= v.start || low >= end) setView({ (float)s.midiNote.load() + 0.5f - v.span / 2.0f, v.span }, false);
+}
+
 void KeyMap::showSounds(const std::vector<int>& slots)
 {
     update();
@@ -129,6 +146,7 @@ void KeyMap::showChanges()
     KeySet nowHeld;
     bool soloed = false;
     const int nowFocus = stage ? -1 : sounds.focused();
+    if (!stage) followed = nowFocus;
     for (int i = 0; i < Processor::numSlots; ++i)
     {
         const auto& s = processor.getSlot(i);
@@ -271,6 +289,11 @@ void KeyMap::paint(juce::Graphics& g)
     paintZones(g);
     paintKeyboard(g);
     paintOverview(g);
+    if (all.isVisible()) // the buttons can stand on a zone
+    {
+        g.setColour(colours::base);
+        g.fillRoundedRectangle(zoomOut.getBounds().getUnion(all.getBounds()).getUnion(zoomIn.getBounds()).toFloat(), 6.0f);
+    }
     if (!marquee.isEmpty())
     {
         g.setColour(colours::accent.withAlpha(0.13f)); g.fillRect(marquee);
@@ -906,12 +929,19 @@ void KeyMap::showMenu(juce::Point<float> p)
     menu.addItem(1, "Show all zones");
     menu.addItem(2, "Show the whole keyboard");
     menu.addItem(3, "Select all sounds", sounds.found().any());
+    menu.addSeparator();
+    menu.addItem(4, "Scroll to the selected sound", true, processor.mappingFollow.load());
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(), [safe = SafePointer<KeyMap>(this)](int result)
     {
         if (safe == nullptr) return;
         if (result == 1) safe->showAll();
         if (result == 2) safe->setView({ 0.0f, 128.0f });
         if (result == 3) { safe->sounds.select(safe->sounds.found()); safe->update(); }
+        if (result == 4)
+        {
+            safe->processor.mappingFollow.store(!safe->processor.mappingFollow.load());
+            safe->processor.notifyStateChanged();
+        }
     });
 }
 }

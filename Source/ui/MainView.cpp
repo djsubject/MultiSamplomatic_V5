@@ -34,7 +34,7 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     for (auto* c : { &pitchLabel, &hint, &masterLabel }) addAndMakeVisible(c);
 
     undoButton.setTooltip("Undo (Ctrl+Z)");
-    redoButton.setTooltip("Redo (Ctrl+Shift+Z)");
+    redoButton.setTooltip("Redo (Ctrl+Shift+Z or Ctrl+Y)");
     mapButton.setTooltip("Which key plays what");
     mixerButton.setTooltip("Compare levels, outputs and groups of all sounds");
     liveButton.setTooltip("For the stage: large status, nothing to change by accident");
@@ -190,6 +190,11 @@ bool MainView::keyPressed(const juce::KeyPress& key)
         if (page != Page::live) undoOrRedo(mods.isShiftDown());
         return true;
     }
+    if (mods.isCtrlDown() && !mods.isAltDown() && !mods.isShiftDown() && (key.getKeyCode() == 'Y' || key.getKeyCode() == 'y'))
+    {
+        if (page != Page::live) undoOrRedo(true);
+        return true;
+    }
     if (key == juce::KeyPress::escapeKey) return keyMap.cancelGesture() || panel.cancelGesture() || soundList.cancelGesture();
     if (page == Page::live) return false; // nothing changes by accident
     if (key == juce::KeyPress::deleteKey && (keyMap.isVisible() || page == Page::mixer)) { sounds.remove(sounds.selected()); refresh(); return true; }
@@ -234,7 +239,7 @@ void MainView::refresh()
     }
     if (page == Page::map) { panel.update(); showValueInList(); }
     if (soundList.isVisible()) soundList.update(); // first, because its search dims zones on the map
-    if (keyMap.isVisible()) keyMap.update();
+    if (keyMap.isVisible()) { keyMap.followFocus(); keyMap.update(); }
     if (page == Page::live) liveBar.update();
     if (playing.isVisible()) playing.update();
     if (processor.getPitchMode() != shownPitchMode || processor.getActivePitchMode() != shownActivePitchMode)

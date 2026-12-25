@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New plug-in window with three pages. **Map**: a large key map for moving, resizing, copying, arranging and deleting zones, a playable keyboard, a searchable list of sounds, and the settings of one or several sounds with a waveform that shows where each voice is playing and graphs for the envelope and the filter. **Mixer**: the values and groups of all sounds. **Live**: large status text and a button that stops all notes. The window size and the scale of text are adjustable separately.
+- Dropped files show their zones in advance and are placed by the notes, velocities and repetitions in their headers or names.
+- New and opened kits can be undone, and missing files are searched for in a whole folder at once.
+- The classic window is still included: choose Size > Classic window. The choice is stored on the computer, not in projects.
 - Global PITCH MODE: in REAPER, notes can be transposed with REAPER's own pitch shifters (élastique, SoundTouch, Rubber Band and others), keeping the original sample length. Classic resampling remains the default and is unchanged.
 - PITCH MODE can also follow the REAPER project's default pitch shift mode, including later changes to it.
 - The mode is saved with projects and kits and supports undo/redo. Existing automation parameters are unchanged.
@@ -12,7 +16,6 @@
 - MIDI events placed outside the audio block by a host are no longer lost, which could leave notes hanging. Switching a slot from One Shot to a loop no longer leaves released notes sounding.
 - Replacing the sample of a sounding slot stops its notes.
 - Sustain pedal (CC64): released notes are held until the pedal is up. If CC64 is assigned to a filter, it keeps controlling the filter instead.
-- Preview of a new plug-in window with a large key map for moving, resizing, copying, arranging and deleting zones, a playable keyboard, a searchable list of sounds, a panel with the main settings of one or several sounds, a waveform for trimming, looping and reversing that can be enlarged and shows where each voice is playing, graphs for the envelope and the filter with MIDI controller learn and ranges, dropping of files with a preview and placement by the notes in their names or headers, kits, search for missing files, import from REAPER, a mixer page with the values and groups of all sounds, a live page with large status text and a button that stops all notes, and separately adjustable window size and text scale. It is optional and not finished: right-click the title and choose New window (preview). The classic window remains the default, and projects do not store which one is used.
 
 ## V5.1.0
 

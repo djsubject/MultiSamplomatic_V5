@@ -19,6 +19,7 @@ public:
     bool cancelGesture(); // Esc: undoes the zone drag or selection frame in progress
     void zoom(float factor, float anchor = 0.5f); // anchor: the place that stays still, 0..1
     void showSounds(const std::vector<int>& slots); // scrolls and zooms only if they are not all in view
+    void followFocus(); // scrolls to the focused sound if it was not chosen here and is out of view
     std::function<void(juce::Component& button)> onAdd; // the button of an empty map
 
     // Files that are being dragged over the window. Shows where they would go, and returns that.
@@ -110,6 +111,7 @@ private:
     KeySet heldKeys;
     View painted { 0.0f, 128.0f };
     int focus = -1;
+    int followed = -2; // the focus that the view has taken into account, -2 before the first one
     juce::Rectangle<float> plot, keyboard, overview;
 
     enum class Gesture { none, click, play, scroll, overview, edit, frame };

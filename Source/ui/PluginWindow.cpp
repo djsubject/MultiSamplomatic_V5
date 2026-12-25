@@ -13,7 +13,7 @@ namespace
 
 PluginWindow::PluginWindow(MultiSamplomaticAudioProcessor& p) : AudioProcessorEditor(&p), sampler(p)
 {
-    open(juce::PropertiesFile(layoutOptions()).getBoolValue("newInterface", false));
+    open(juce::PropertiesFile(layoutOptions()).getBoolValue("newInterface", true));
 }
 
 PluginWindow::~PluginWindow() { closeContent(); }

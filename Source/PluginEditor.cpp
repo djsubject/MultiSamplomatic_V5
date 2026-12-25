@@ -765,7 +765,7 @@ void MultiSamplomaticAudioProcessorEditor::showLayoutMenu()
     if (onShowNewWindow)
     {
         menu.addSeparator();
-        menu.addItem(3, "New window (preview)");
+        menu.addItem(3, "New window");
     }
     juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor> safe(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&title), [safe](int result) {

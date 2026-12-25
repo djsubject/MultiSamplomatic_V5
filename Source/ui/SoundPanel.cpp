@@ -163,18 +163,23 @@ int SoundPanel::idealHeight(int windowHeight)
 void SoundPanel::setEnlarged(bool e)
 {
     enlarge.setIcon(e ? FlatButton::Icon::reduce : FlatButton::Icon::enlarge);
-    enlarge.setTooltip(e ? "Back to the map (Esc)" : "Enlarge the waveform for precise trimming (Esc to return)");
-    enlarge.setTitle(e ? "Back to the map" : "Enlarge the waveform");
+    enlarge.setTooltip(e ? "Back to the normal size (Esc)" : "Enlarge the waveform for precise trimming (Esc to return)");
+    enlarge.setTitle(e ? "Reduce the waveform" : "Enlarge the waveform");
     if (std::exchange(enlarged, e) == e) return;
     resized();
     if (onFold) onFold();
+}
+
+void SoundPanel::setBelowMixer(bool b)
+{
+    if (std::exchange(belowMixer, b) != b && empty) repaint();
 }
 
 void SoundPanel::setFolded(bool f)
 {
     folded = f;
     fold.setIcon(f ? FlatButton::Icon::foldUp : FlatButton::Icon::foldDown);
-    fold.setTooltip(f ? "Unfold the panel" : "Fold the panel to give the map more room");
+    fold.setTooltip(f ? "Unfold the panel" : "Fold the panel to give more room to the view above");
     juce::PropertiesFile prefs(layoutOptions());
     prefs.setValue(foldedKey, f);
     prefs.saveIfNeeded();
@@ -534,7 +539,7 @@ void SoundPanel::paint(juce::Graphics& g)
     if (empty)
     {
         g.setColour(colours::textDim); g.setFont(font(13.0f));
-        g.drawText("Click a zone, or play a key, to edit its sound", getLocalBounds().reduced(48, 0), juce::Justification::centred, true);
+        g.drawText(belowMixer ? "Click a row, or play a key, to edit its sound" : "Click a zone, or play a key, to edit its sound", getLocalBounds().reduced(48, 0), juce::Justification::centred, true);
         return;
     }
     g.setColour(missing ? colours::red : colours::text); g.setFont(font(nameSize, true));

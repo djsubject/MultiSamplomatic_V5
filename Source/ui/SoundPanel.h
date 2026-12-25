@@ -6,7 +6,7 @@
 
 namespace ui
 {
-// The settings of the selected sounds, below the map.
+// The settings of the selected sounds, below the map or the table of the mixer.
 class SoundPanel final : public juce::Component
 {
 public:
@@ -19,6 +19,7 @@ public:
     int idealHeight(int windowHeight); // less in a low window
     bool isEnlarged() const { return enlarged; } // instead of the map and the list
     void setEnlarged(bool);
+    void setBelowMixer(bool);
     bool isTyping() const;
     bool cancelGesture(); // Esc
 
@@ -54,7 +55,7 @@ private:
 
     Processor& processor;
     Sounds& sounds;
-    bool folded = false, enlarged = false, low = false, empty = true, missing = false, looping = false;
+    bool folded = false, enlarged = false, low = false, empty = true, belowMixer = false, missing = false, looping = false;
     int listening = -1;
     juce::String name, number, waveName;
     enum class Layout { allParts, tabs, sampleOnly } layout = Layout::allParts;

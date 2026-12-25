@@ -127,7 +127,8 @@ void MainView::showPage(Page p)
     for (auto* v : { &masterBar, &masterValue, &masterPan }) v->setLarge(live);
     soundList.showValue({}, false); // these belong to the panel
     soundList.showMixer(p == Page::mixer);
-    panel.setVisible(p == Page::map);
+    panel.setBelowMixer(p == Page::mixer);
+    panel.setVisible(!live);
     resized();
     refresh(); // hidden views were not kept up to date
 }
@@ -197,7 +198,7 @@ bool MainView::keyPressed(const juce::KeyPress& key)
     }
     if (key == juce::KeyPress::escapeKey) return keyMap.cancelGesture() || panel.cancelGesture() || soundList.cancelGesture();
     if (page == Page::live) return false; // nothing changes by accident
-    if (key == juce::KeyPress::deleteKey && (keyMap.isVisible() || page == Page::mixer)) { sounds.remove(sounds.selected()); refresh(); return true; }
+    if (key == juce::KeyPress::deleteKey && !panel.isEnlarged()) { sounds.remove(sounds.selected()); refresh(); return true; }
     const bool commandOnly = mods.isCtrlDown() && !mods.isAltDown() && !mods.isShiftDown();
     if (commandOnly && (key.getKeyCode() == 'A' || key.getKeyCode() == 'a')) { sounds.select(sounds.found()); refresh(); return true; }
     if (commandOnly && (key.getKeyCode() == 'F' || key.getKeyCode() == 'f') && soundList.isVisible()) { soundList.startSearch(); return true; }
@@ -237,7 +238,8 @@ void MainView::refresh()
         missingButton.setButtonText(missingText);
         resized();
     }
-    if (page == Page::map) { panel.update(); showValueInList(); }
+    if (page != Page::live) panel.update();
+    if (page == Page::map) showValueInList(); // the mixer has a column for it
     if (soundList.isVisible()) soundList.update(); // first, because its search dims zones on the map
     if (keyMap.isVisible()) { keyMap.followFocus(); keyMap.update(); }
     if (page == Page::live) liveBar.update();
@@ -305,19 +307,19 @@ void MainView::resized()
     auto top = area.removeFromTop(topHeight).reduced(12, 0);
     auto bottom = area.removeFromBottom(live ? liveBottomHeight : bottomHeight).withTrimmedTop(1);
     if (live) liveBar.setBounds(area.removeFromTop(LiveBar::height));
-    strip.setBounds(area.withTop(area.getBottom() - Strip::height)); // on the map page, above the panel
-    if (page != Page::map && strip.isOpen()) area.removeFromBottom(Strip::height);
+    strip.setBounds(area.withTop(area.getBottom() - Strip::height)); // with a panel, above it
+    if (live && strip.isOpen()) area.removeFromBottom(Strip::height);
     keyMap.setVisible(live || (page == Page::map && !panel.isEnlarged()));
-    soundList.setVisible(page == Page::mixer || (page == Page::map && keyMap.isVisible() && getWidth() >= narrowWindow));
+    soundList.setVisible(!live && !panel.isEnlarged() && (page == Page::mixer || getWidth() >= narrowWindow));
     // The panel has the whole width of the window; the list stands only next to the map.
-    if (page == Page::map) panel.setBounds(panel.isEnlarged() ? area : area.removeFromBottom(panel.idealHeight(getHeight())));
-    if (page == Page::mixer) soundList.setBounds(area);
-    else if (soundList.isVisible()) soundList.setBounds(area.removeFromLeft(getWidth() < mediumWindow ? 190 : 232));
-    if (page == Page::map && strip.isOpen())
+    if (!live) panel.setBounds(panel.isEnlarged() ? area : area.removeFromBottom(panel.idealHeight(getHeight())));
+    if (page == Page::map && soundList.isVisible()) soundList.setBounds(area.removeFromLeft(getWidth() < mediumWindow ? 190 : 232));
+    if (!live && strip.isOpen())
     {
         if (panel.isEnlarged()) panel.setBounds(panel.getBounds().withTrimmedBottom(Strip::height));
         else strip.setBounds(area.removeFromBottom(Strip::height));
     }
+    if (page == Page::mixer) soundList.setBounds(area);
     if (keyMap.isVisible()) keyMap.setBounds(area);
 
     const auto place = [](juce::Rectangle<int>& row, juce::Component& c, int width, int height, bool fromRight = false)

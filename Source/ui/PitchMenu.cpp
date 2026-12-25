@@ -1,8 +1,33 @@
 #include "PitchMenu.h"
+#include "Theme.h"
 
 namespace ui
 {
 using Processor = MultiSamplomaticAudioProcessor;
+
+namespace
+{
+    // 0-4, from the table in the feature guide. An engine that is not in it gets no marks.
+    juce::String loadOf(const juce::String& engine)
+    {
+        struct Load { const char *name, *variant; int load; };
+        constexpr Load loads[] { { "Simple windowed", "", 1 }, { "SoundTouch", "", 1 }, { "lastique 2", "Pro", 2 }, { "lastique 2", "", 1 }, { "ReaReaRea", "", 2 },
+                                 { "lastique 3", "Pro", 3 }, { "lastique 3", "", 2 }, { "Rrreeeaaa", "", 4 }, { "Rubber Band", "", 4 } };
+        for (const auto& l : loads)
+            if (engine.containsIgnoreCase(l.name) && engine.containsIgnoreCase(l.variant)) return loadMarks(l.load);
+        return {};
+    }
+
+    void add(juce::PopupMenu& menu, int id, const juce::String& text, bool ticked, const juce::String& load, std::unique_ptr<juce::PopupMenu> subMenu = nullptr)
+    {
+        juce::PopupMenu::Item item(text);
+        item.itemID = id;
+        item.isTicked = ticked;
+        item.shortcutKeyDescription = load;
+        item.subMenu = std::move(subMenu);
+        menu.addItem(std::move(item));
+    }
+}
 
 void showPitchModeMenu(Processor& processor, juce::Component& target, std::function<void()> onChange)
 {
@@ -16,13 +41,12 @@ void showPitchModeMenu(Processor& processor, juce::Component& target, std::funct
     juce::PopupMenu menu;
     menu.setLookAndFeel(&target.getLookAndFeel());
     juce::String name;
-    menu.addItem(Processor::classicPitchMode + idOffset, "Classic (pitch changes length)",
-                 true, current == Processor::classicPitchMode);
+    menu.addSectionHeader("How notes are transposed, and CPU cost");
+    add(menu, Processor::classicPitchMode + idOffset, "Classic (pitch changes length)", current == Processor::classicPitchMode, loadMarks(0));
     if (reaper.isSupported(reaper.getProjectMode()))
     {
         reaper.getMode(reaper.getProjectMode() >> 16, name);
-        menu.addItem(Processor::projectPitchMode + idOffset, "Same as REAPER project (" + name + ")",
-                     true, current == Processor::projectPitchMode);
+        add(menu, Processor::projectPitchMode + idOffset, "Same as REAPER project (" + name + ")", current == Processor::projectPitchMode, loadOf(name));
     }
     menu.addSeparator();
     if (!reaper.isAvailable())
@@ -35,14 +59,14 @@ void showPitchModeMenu(Processor& processor, juce::Component& target, std::funct
         const auto subModes = reaper.getSubModes(mode);
         if (subModes.size() <= 1 || subModes.size() > maxListedSubModes)
         {
-            menu.addItem(quality + idOffset, name, true, ticked);
+            add(menu, quality + idOffset, name, ticked, loadOf(name));
             continue;
         }
-        juce::PopupMenu subMenu;
+        auto subMenu = std::make_unique<juce::PopupMenu>();
         for (int i = 0; i < subModes.size(); ++i)
             if (!subModes[i].containsIgnoreCase("multi-")) // variants for multichannel tracks; voices are stereo
-                subMenu.addItem(quality + i + idOffset, subModes[i], true, current == quality + i);
-        menu.addSubMenu(name, subMenu, true, nullptr, ticked);
+                subMenu->addItem(quality + i + idOffset, subModes[i], true, current == quality + i);
+        add(menu, 0, name, ticked, loadOf(name), std::move(subMenu));
     }
     juce::Component::SafePointer<juce::Component> safe(&target);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target), [safe, &processor, onChange = std::move(onChange)](int result) {

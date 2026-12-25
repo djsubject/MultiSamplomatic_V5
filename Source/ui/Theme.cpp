@@ -5,6 +5,9 @@ namespace ui
 {
 namespace
 {
+    constexpr int maxLoad = 4;
+    const juce::juce_wchar mark = 0x25ae, noMark = 0x25af; // filled and empty bar
+
     // Kept for as long as JUCE itself: fonts must not outlive its typeface cache.
     struct Faces final : public juce::DeletedAtShutdown
     {
@@ -19,6 +22,11 @@ juce::Font font(float size, bool semiBold)
 {
     auto& faces = *Faces::getInstance();
     return juce::Font(juce::FontOptions(semiBold ? faces.semiBold : faces.regular).withPointHeight(size));
+}
+
+juce::String loadMarks(int load)
+{
+    return juce::String::repeatedString(juce::String::charToString(mark), load) + juce::String::repeatedString(juce::String::charToString(noMark), maxLoad - load);
 }
 
 Theme::Theme()
@@ -43,6 +51,21 @@ void Theme::drawPopupMenuBackgroundWithOptions(juce::Graphics& g, int width, int
     g.fillAll(colours::raised);
     g.setColour(colours::strong);
     g.drawRect(0, 0, width, height);
+}
+
+void Theme::drawPopupMenuItem(juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted, bool isTicked, bool hasSubMenu,
+                              const juce::String& text, const juce::String& shortcut, const juce::Drawable* icon, const juce::Colour* textColour)
+{
+    const bool marks = shortcut.containsOnly(loadMarks(1)) && shortcut.isNotEmpty();
+    LookAndFeel_V4::drawPopupMenuItem(g, area, isSeparator, isActive, isHighlighted, isTicked, hasSubMenu, text, marks ? juce::String() : shortcut, icon, textColour);
+    if (!marks) return;
+    auto bars = area.withTrimmedRight(20).removeFromRight(6 * maxLoad - 2).withSizeKeepingCentre(6 * maxLoad - 2, 10); // left of the arrow of a submenu
+    for (int i = 0; i < maxLoad; ++i)
+    {
+        g.setColour(shortcut[i] == mark ? colours::textSoft : juce::Colour(0x22ffffff));
+        g.fillRoundedRectangle(bars.removeFromLeft(4).toFloat(), 1.0f);
+        bars.removeFromLeft(2);
+    }
 }
 
 void Theme::drawPopupMenuSectionHeader(juce::Graphics& g, const juce::Rectangle<int>& area, const juce::String& name)

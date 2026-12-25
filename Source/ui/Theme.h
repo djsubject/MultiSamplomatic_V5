@@ -15,6 +15,9 @@ namespace colours
 // Inter is embedded so that the window looks the same on every computer. Sizes are em heights in pixels.
 juce::Font font(float size, bool semiBold = false);
 
+// The CPU load of a menu item, 0-4, as the text at its right. Theme draws it as small bars.
+juce::String loadMarks(int load);
+
 // Menus in the style of the window.
 class Theme final : public juce::LookAndFeel_V4
 {
@@ -23,6 +26,8 @@ public:
     juce::Font getPopupMenuFont() override { return font(13.0f); }
     void drawPopupMenuBackgroundWithOptions(juce::Graphics&, int width, int height, const juce::PopupMenu::Options&) override;
     int getPopupMenuBorderSizeWithOptions(const juce::PopupMenu::Options&) override { return 6; }
+    void drawPopupMenuItem(juce::Graphics&, const juce::Rectangle<int>&, bool isSeparator, bool isActive, bool isHighlighted, bool isTicked, bool hasSubMenu,
+                           const juce::String& text, const juce::String& shortcut, const juce::Drawable* icon, const juce::Colour* textColour) override;
     void drawPopupMenuSectionHeader(juce::Graphics&, const juce::Rectangle<int>&, const juce::String&) override;
     void drawCallOutBoxBackground(juce::CallOutBox&, juce::Graphics&, const juce::Path&, juce::Image&) override;
     int getCallOutBoxBorderSize(const juce::CallOutBox&) override { return 16; }

@@ -1,5 +1,17 @@
 # Release notes
 
+## Unreleased
+
+- Global PITCH MODE: in REAPER, notes can be transposed with REAPER's own pitch shifters (élastique, SoundTouch, Rubber Band and others), keeping the original sample length. Classic resampling remains the default and is unchanged.
+- PITCH MODE can also follow the REAPER project's default pitch shift mode, including later changes to it.
+- The mode is saved with projects and kits and supports undo/redo. Existing automation parameters are unchanged.
+- Much lower CPU use, especially with several instances: they no longer block each other when REAPER processes tracks in parallel. The sound of Classic mode is unchanged.
+- In live playback, starting transposed notes in a REAPER pitch mode no longer causes CPU spikes or memory allocation; see Live playback in the feature guide.
+- Slots that use the same file share its audio in memory, and kits like that load faster.
+- The open editor uses far less CPU: it is repainted only when something changes.
+- MIDI events placed outside the audio block by a host are no longer lost, which could leave notes hanging. Switching a slot from One Shot to a loop no longer leaves released notes sounding.
+- Replacing the sample of a sounding slot stops its notes.
+
 ## V5.1.0
 
 - Anti-click voice termination, endpoint fades and minimum release smoothing.

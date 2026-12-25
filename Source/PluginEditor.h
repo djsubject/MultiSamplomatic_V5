@@ -123,6 +123,9 @@ private:
     void applyLayoutSize();
     void saveLayoutPreference();
     void showLayoutMenu();
+    void showPitchModeMenu();
+    void refreshPitchModeButton();
+    int shownPitchMode = 0, shownActivePitchMode = 0;
     bool keyPressed(const juce::KeyPress&) override;
     void velocityAction(int action);
     void timerCallback() override;
@@ -178,6 +181,7 @@ private:
         void fit();
         void follow();
         void syncNavigation();
+        void repaintIfChanged();
         int dropNote(juce::Point<float>) const;
         int dropSpan(juce::Point<float>) const;
         void scrollDrop(juce::Point<float>);
@@ -193,6 +197,8 @@ private:
         MultiSamplomaticAudioProcessorEditor& owner;
         juce::Rectangle<float> plot() const;
         juce::Rectangle<float> zone(int) const;
+        juce::uint64 paintedState = 0;
+        bool wasBusy = false;
         bool keyboardHeld = false;
         int keyboardNote = -1;
         bool playKeyboardAt(juce::Point<float>);
@@ -275,6 +281,8 @@ private:
     juce::Label lowVelocityLabel, highVelocityLabel;
     MultiSamplomaticFineSlider polyphonySlider;
     juce::ComboBox filterModeBox, filterTypeBox;
+    juce::Label pitchModeLabel;
+    juce::TextButton pitchModeButton;
     juce::Label masterVolumeLabel, masterPanLabel;
     MultiSamplomaticFineSlider masterVolumeSlider, masterPanSlider;
     MultiSamplomaticFineSlider filterCutoffSlider, filterResonanceSlider;

@@ -212,6 +212,7 @@ MultiSamplomaticAudioProcessor::UndoSnapshot MultiSamplomaticAudioProcessor::mak
     state.pitchBendRange = pitchBendRange.load();
     state.pitchMode = pitchMode.load();
     state.midiFollowSelection = midiFollowSelection.load();
+    state.kitFile = getKitFile();
     for (int i = 0; i < numSlots; ++i)
     {
         const auto& source = slots[(size_t)i];
@@ -305,6 +306,8 @@ void MultiSamplomaticAudioProcessor::restoreUndoSnapshot(const UndoSnapshot& sta
     midiFollowSelection.store(state.midiFollowSelection);
     }
     setPitchMode(state.pitchMode);
+    setKitFile(state.kitFile);
+    if (state.master) { editMasterFromUI(1, state.master->first); editMasterFromUI(2, state.master->second); }
     notifyStateChanged();
 }
 
@@ -352,13 +355,17 @@ std::vector<int> MultiSamplomaticAudioProcessor::duplicateSlots(const std::vecto
     return copies;
 }
 
-std::vector<int> MultiSamplomaticAudioProcessor::addSounds(const std::vector<NewSound>& sounds, juce::File& unreadable)
+std::vector<int> MultiSamplomaticAudioProcessor::addSounds(const std::vector<NewSound>& sounds, juce::File& unreadable, int firstSlot)
 {
     unreadable = juce::File();
     auto state = makeUndoSnapshot();
     std::vector<int> added;
     std::map<juce::String, std::shared_ptr<const SampleData>> files;
-    for (int i = 0; i < numSlots && added.size() < sounds.size(); ++i) if (!state.slots[(size_t)i].sample) added.push_back(i);
+    for (int i = juce::jmax(0, firstSlot); i < numSlots && added.size() < sounds.size(); ++i)
+    {
+        if (firstSlot >= 0 && isSampleMissing(i)) return {};
+        if (firstSlot >= 0 || !state.slots[(size_t)i].sample) added.push_back(i);
+    }
     if (sounds.empty() || added.size() < sounds.size()) return {};
     for (size_t i = 0; i < sounds.size(); ++i)
     {
@@ -368,12 +375,17 @@ std::vector<int> MultiSamplomaticAudioProcessor::addSounds(const std::vector<New
         const double seconds = data != nullptr && data->sourceRate > 0.0 ? data->audio.getNumSamples() / data->sourceRate : 0.0;
         if (seconds <= 0.0 || sound.startSeconds < 0.0 || sound.startSeconds >= seconds) { unreadable = sound.file; return {}; }
         auto& slot = state.slots[(size_t)added[i]];
-        slot = {}; // an emptied slot can still hold settings of its former sound
+        if (firstSlot < 0 || !slot.assigned)
+        {
+            slot = {}; // an emptied slot can still hold settings of its former sound
+            slot.assigned = true;
+            slot.lowKey = sound.low; slot.midiNote = sound.root; slot.highKey = sound.high;
+            slot.lowVelocity = sound.bottom; slot.highVelocity = sound.top;
+            slot.rrGroup = sound.rrGroup;
+        }
         slot.sample = data;
-        slot.assigned = true;
-        slot.lowKey = sound.low; slot.midiNote = sound.root; slot.highKey = sound.high;
-        slot.lowVelocity = sound.bottom; slot.highVelocity = sound.top;
-        slot.rrGroup = sound.rrGroup;
+        slot.start = slot.loopStart = 0.0f;
+        slot.end = slot.loopEnd = 1.0f;
         if (sound.endSeconds > sound.startSeconds)
         {
             slot.start = (float)juce::jmin(0.9999, sound.startSeconds / seconds);
@@ -384,6 +396,7 @@ std::vector<int> MultiSamplomaticAudioProcessor::addSounds(const std::vector<New
     recordUndoState();
     restoreUndoSnapshot(state);
     for (size_t i = 0; i < sounds.size(); ++i) applyEmbeddedWaveLoop(added[i], sounds[i].file);
+    pruneUndoHistoryMemory();
     notifyStateChanged();
     return added;
 }
@@ -484,7 +497,11 @@ bool MultiSamplomaticAudioProcessor::undo()
         state.masterValue = (state.masterTarget == 1 ? masterVolume : masterPan).load();
         redoHistory.push_back(std::move(state));
     }
-    else redoHistory.push_back(makeUndoSnapshot());
+    else
+    {
+        redoHistory.push_back(makeUndoSnapshot());
+        if (undoHistory.back().master) redoHistory.back().master = { masterVolume.load(), masterPan.load() };
+    }
     while (redoHistory.size() > maxUndoSteps) redoHistory.pop_front();
     auto previous = std::move(undoHistory.back());
     undoHistory.pop_back();
@@ -502,7 +519,11 @@ bool MultiSamplomaticAudioProcessor::redo()
         state.masterValue = (state.masterTarget == 1 ? masterVolume : masterPan).load();
         undoHistory.push_back(std::move(state));
     }
-    else undoHistory.push_back(makeUndoSnapshot());
+    else
+    {
+        undoHistory.push_back(makeUndoSnapshot());
+        if (redoHistory.back().master) undoHistory.back().master = { masterVolume.load(), masterPan.load() };
+    }
     while (undoHistory.size() > maxUndoSteps) undoHistory.pop_front();
     auto next = std::move(redoHistory.back());
     redoHistory.pop_back();
@@ -1804,7 +1825,9 @@ void MultiSamplomaticAudioProcessor::rememberWaveformView(const juce::String& pa
     notifyStateChanged();
 }
 
-void MultiSamplomaticAudioProcessor::getStateInformation(juce::MemoryBlock& dest)
+void MultiSamplomaticAudioProcessor::getStateInformation(juce::MemoryBlock& dest) { copyXmlToBinary(createStateXml(), dest); }
+
+juce::XmlElement MultiSamplomaticAudioProcessor::createStateXml() const
 {
     juce::XmlElement xml("MULTISAMPL");
     for (int g = 1; g <= 16; ++g) xml.setAttribute("rrMode" + juce::String(g), rrMode[g].load());
@@ -1883,7 +1906,7 @@ void MultiSamplomaticAudioProcessor::getStateInformation(juce::MemoryBlock& dest
     xml.setAttribute("pitchBendRange", pitchBendRange.load());
     xml.setAttribute("pitchShiftMode", pitchMode.load());
     xml.setAttribute("midiFollowSelection", midiFollowSelection.load());
-    copyXmlToBinary(xml, dest);
+    return xml;
 }
 
 bool MultiSamplomaticAudioProcessor::saveKitToFile(const juce::File& file) const
@@ -1977,7 +2000,7 @@ juce::Result MultiSamplomaticAudioProcessor::savePortableKit(const juce::File& p
     return juce::Result::ok();
 }
 
-int MultiSamplomaticAudioProcessor::loadKitFromFile(const juce::File& file)
+int MultiSamplomaticAudioProcessor::loadKitFromFile(const juce::File& file, bool recordUndo)
 {
     if (!file.existsAsFile()) return -1;
     auto xml = juce::XmlDocument::parse(file);
@@ -1996,16 +2019,61 @@ int MultiSamplomaticAudioProcessor::loadKitFromFile(const juce::File& file)
     }
     juce::MemoryBlock state;
     copyXmlToBinary(*xml, state);
+    if (recordUndo)
+    {
+        recordUndoState();
+        undoHistory.back().master = { masterVolume.load(), masterPan.load() };
+    }
     setStateInformation(state.getData(), (int)state.getSize());
+    rememberKitFile(file);
     missing = 0;
     for (int i = 0; i < numSlots; ++i) if (isSampleMissing(i)) ++missing;
     return missing;
+}
+
+void MultiSamplomaticAudioProcessor::startNewKit()
+{
+    const auto now = makeUndoSnapshot();
+    UndoSnapshot state;
+    for (int i = 0; i < numSlots; ++i)
+    {
+        auto& slot = state.slots[(size_t)i];
+        slot.lowKey = slot.midiNote = slot.highKey = defaultMidiNoteForSlot(i);
+    }
+    state.midiFollowSelection = now.midiFollowSelection;
+    state.pitchMode = now.pitchMode;
+    recordUndoState();
+    restoreUndoSnapshot(state);
+    pruneUndoHistoryMemory();
+}
+
+void MultiSamplomaticAudioProcessor::rememberKitFile(const juce::File& file)
+{
+    kitFingerprints[file.getFullPathName()] = kitFingerprint();
+    setKitFile(file);
+}
+
+bool MultiSamplomaticAudioProcessor::isKitChanged() const
+{
+    const auto known = kitFingerprints.find(getKitFile().getFullPathName());
+    return known != kitFingerprints.end() && known->second != kitFingerprint();
+}
+
+juce::int64 MultiSamplomaticAudioProcessor::kitFingerprint() const
+{
+    auto xml = createStateXml();
+    for (const char* view : { "mappingOpen", "mappingHeight", "mappingSpan", "mappingStart", "mappingFollow", "waveformAutoZoom",
+                              "waveformSnapZero", "midiFollowSelection", "laneCount" })
+        xml.removeAttribute(view);
+    xml.deleteAllChildElementsWithTagName("WAVEFORMVIEW");
+    return xml.toString(juce::XmlElement::TextFormat().singleLine()).hashCode64();
 }
 
 void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int size)
 {
     auto xml = getXmlFromBinary(data, size);
     if (xml == nullptr || !xml->hasTagName("MULTISAMPL")) return;
+    setKitFile({});
     for (int g = 1; g <= 16; ++g) rrMode[g].store(juce::jlimit(0, 3, xml->getIntAttribute("rrMode" + juce::String(g), 0)));
     resetRRHistory();
     masterVolume.store(juce::jlimit(0.0f,1.0f,(float)xml->getDoubleAttribute("masterVolume",1.0)));

@@ -54,12 +54,11 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     filterChanges = processor.filterChangeSerial.load();
     setOpaque(true);
 
-    styleLabel(title, "MultiSamplomatic V5", font(15.0f, true), colours::text);
     styleLabel(pitchLabel, "Pitch", font(13.0f), colours::textDim);
     styleLabel(masterLabel, "Master", font(13.0f), colours::textDim);
     styleLabel(hint, {}, font(12.5f), colours::textDim);
     hint.setJustificationType(juce::Justification::centred);
-    for (auto* c : { &title, &pitchLabel, &hint, &masterLabel }) addAndMakeVisible(c);
+    for (auto* c : { &pitchLabel, &hint, &masterLabel }) addAndMakeVisible(c);
 
     undoButton.setTooltip("Undo (Ctrl+Z)");
     redoButton.setTooltip("Redo (Ctrl+Shift+Z)");
@@ -73,11 +72,17 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     masterPan.setTooltip("Master pan (CC 10). Double-click to type");
     pitchButton.showArrow();
     pitchButton.setTextColour(colours::text);
-    addButton.setTooltip("Choose sample files, or drop them on the map");
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &addButton, &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &keyMap, &panel, &soundList, &placeholder,
+    addButton.setTooltip("Choose files, or take the selected items from REAPER. Files can also be dropped on the map");
+    addButton.showArrow();
+    kitButton.setTooltip("Kit: open, save, locate missing files");
+    kitButton.showArrow();
+    missingButton.setTooltip("Choose a folder to look for the files that have moved");
+    missingButton.setTextColour(colours::red);
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &kitButton, &addButton, &undoButton, &redoButton, &mapButton, &mixerButton, &liveButton, &keyMap, &panel, &soundList, &placeholder,
                                                                        &pitchButton, &followButton, &sizeButton, &masterBar, &masterValue, &masterPan })
         addAndMakeVisible(c);
     addChildComponent(strip);
+    addChildComponent(missingButton);
 
     undoButton.onClick = [this] { undoOrRedo(false); };
     redoButton.onClick = [this] { undoOrRedo(true); };
@@ -119,14 +124,12 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
         refresh();
     };
 
-    addButton.onClick = [this] { adding.chooseFiles(); };
-    keyMap.onAdd = [this](juce::Component&) { adding.chooseFiles(); };
-    adding.onAdded = [this]
-    {
-        if (soundList.isVisible()) soundList.endSearch();
-        if (panel.isEnlarged()) { panel.setEnlarged(false); resized(); }
-        refresh();
-    };
+    kitButton.onClick = [this] { kits.showMenu(kitButton); };
+    missingButton.onClick = [this] { kits.chooseSearchFolder(); };
+    addButton.onClick = [this] { showAddMenu(addButton); };
+    keyMap.onAdd = [this](juce::Component& button) { showAddMenu(button); };
+    sounds.onFileAction = [this](Sounds::FileAction action, int slot) { kits.act(action, slot); };
+    adding.onAdded = kits.onNewSounds = reaper.onAdded = [this] { newSoundsShown(); };
     strip.onChange = [this] { strip.setVisible(strip.isOpen()); resized(); };
     panel.onChange = [this] { refresh(); };
     panel.onFold = [this] { resized(); };
@@ -155,6 +158,32 @@ void MainView::undoOrRedo(bool redo)
     sounds.endDrag(); // or the drag would go on from values that are no longer there
     if (redo) processor.redo(); else processor.undo();
     refresh();
+}
+
+void MainView::newSoundsShown()
+{
+    soundList.endSearch(); // it could hide them
+    if (panel.isEnlarged()) { panel.setEnlarged(false); resized(); }
+    refresh();
+}
+
+void MainView::showAddMenu(juce::Component& target)
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(&theme);
+    juce::PopupMenu::Item files("Choose files" + juce::String::charToString(0x2026));
+    files.itemID = 1;
+    files.shortcutKeyDescription = "placed by note, if known";
+    menu.addItem(files);
+    menu.addItem(2, "From REAPER: selected items", !reaper.isAnyWaiting());
+    menu.addSeparator();
+    menu.addSectionHeader("Or drop files straight onto the map");
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target), [safe = SafePointer<MainView>(this)](int result)
+    {
+        if (safe == nullptr) return;
+        if (result == 1) safe->adding.chooseFiles();
+        else if (result == 2) safe->reaper.request();
+    });
 }
 
 std::optional<juce::Point<float>> MainView::pointOnMap(int x, int y) const
@@ -195,6 +224,7 @@ bool MainView::keyPressed(const juce::KeyPress& key)
 // so that they do not replace a sound. Written only after the selection has settled.
 void MainView::shareActiveSlot()
 {
+    if (reaper.isAnyWaiting()) { activeSlot = -1; return; } // it needs another slot
     int slot = sounds.focused();
     if (slot < 0) for (slot = 0; slot < Processor::numSlots && sounds.exists(slot);) ++slot;
     if (slot >= Processor::numSlots) return;
@@ -213,6 +243,15 @@ void MainView::refresh()
     masterPan.show(100.0 * processor.masterPan.load());
     sounds.prune();
     adding.update();
+    kits.update();
+    const auto missingText = kits.missing() > 0 ? juce::String(kits.missing()) + " missing, locate" : juce::String();
+    kitButton.setDot(kits.isChanged());
+    if (kitButton.getButtonText() != kits.name() || missingButton.getButtonText() != missingText)
+    {
+        kitButton.setButtonText(kits.name());
+        missingButton.setButtonText(missingText);
+        resized();
+    }
     if (page == Page::map) { panel.update(); showValueInList(); }
     if (soundList.isVisible()) soundList.update(); // first, because its search dims zones on the map
     if (keyMap.isVisible()) keyMap.update();
@@ -257,6 +296,7 @@ void MainView::timerCallback()
                   && (keyMap.isPlaying() || !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()));
     // The project has changed when a MIDI controller has moved a filter or the master.
     if (const auto now = processor.filterChangeSerial.load(); std::exchange(filterChanges, now) != now) processor.notifyStateChanged();
+    reaper.update();
     refresh();
     shareActiveSlot();
     hint.setText(hintUnderMouse(), juce::dontSendNotification);
@@ -303,7 +343,13 @@ void MainView::resized()
     auto inner = pagesArea.reduced(2);
     for (auto* b : pages) b->setBounds(inner.removeFromLeft(b->idealWidth()));
 
-    place(top, title, labelWidth(title), 32);
+    // A long kit name gives way to everything else.
+    missingButton.setVisible(kits.missing() > 0 && page != Page::live);
+    const int missingWidth = missingButton.isVisible() ? missingButton.idealWidth() + 4 : 0;
+    top = top.withLeft(4); // the text of the name starts at the edge, not its button
+    const int roomForName = pagesArea.getX() - 12 - top.getX() - missingWidth - 12 - undoButton.idealWidth() - 4 - redoButton.idealWidth();
+    place(top, kitButton, juce::jlimit(60, juce::jmax(60, juce::jmin(320, roomForName)), kitButton.idealWidth()), 32);
+    if (missingButton.isVisible()) { top.removeFromLeft(4); place(top, missingButton, missingWidth - 4, 28); }
     addButton.setVisible(page != Page::live);
     place(top, addButton, addButton.idealWidth(), 30, true);
     top.removeFromLeft(12);

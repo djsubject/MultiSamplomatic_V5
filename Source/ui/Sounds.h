@@ -58,6 +58,7 @@ public:
 
     // A sound is a slot with a file, also when that file is missing. Empty slots are never selected.
     bool exists(int slot) const;
+    bool isMissing(int slot) const { return processor.isSampleMissing(slot); }
     SlotSet all() const;
 
     const SlotSet& selected() const { return selection; }
@@ -68,6 +69,10 @@ public:
     void focusOn(int slot) { if (isSelected(slot)) focus = slot; }
     void prune(); // after undo, a deleted sound or another project
     void step(int direction); // to the next or previous sound
+
+    // What the menu of a sound offers for its file, if someone can do it.
+    enum class FileAction { replace, showPath, openFolder };
+    std::function<void(FileAction, int slot)> onFileAction;
 
     // The search of the list narrows down what other views offer. The selection stays.
     void leaveOut(const SlotSet& slots) { hidden = slots; }

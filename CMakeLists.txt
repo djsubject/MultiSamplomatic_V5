@@ -41,6 +41,8 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ui/Drop.h
     Source/ui/KeyMap.cpp
     Source/ui/KeyMap.h
+    Source/ui/KitFiles.cpp
+    Source/ui/KitFiles.h
     Source/ui/MainView.cpp
     Source/ui/MainView.h
     Source/ui/Names.cpp
@@ -49,6 +51,8 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ui/NoteMap.h
     Source/ui/PluginWindow.cpp
     Source/ui/PluginWindow.h
+    Source/ui/ReaperImport.cpp
+    Source/ui/ReaperImport.h
     Source/ui/SoundList.cpp
     Source/ui/SoundList.h
     Source/ui/SoundMenu.cpp

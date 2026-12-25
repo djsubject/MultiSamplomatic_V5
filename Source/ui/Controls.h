@@ -6,12 +6,13 @@ namespace ui
 class FlatButton : public juce::Button
 {
 public:
-    enum class Style { plain, solid, segment, round };
+    enum class Style { plain, solid, segment, round, title };
     enum class Icon { none, undo, redo, minus, plus, close, play, foldDown, foldUp, enlarge, reduce, power };
     explicit FlatButton(const juce::String& name, Style = Style::plain, Icon = Icon::none);
     void setTextColour(juce::Colour colour) { textColour = colour; repaint(); }
     void setIcon(Icon i) { if (std::exchange(icon, i) != i) repaint(); }
     void showArrow() { arrow = true; } // the button opens a menu
+    void setDot(bool shown) { if (std::exchange(dot, shown) != shown) repaint(); } // after the text of a title
     void setCompact() { compact = true; } // less room at the sides
     void setOnColours(juce::Colour back, juce::Colour front) { onBack = back; onText = front; } // a lamp, like M and S
     int idealWidth() const;
@@ -20,7 +21,7 @@ private:
     juce::Font labelFont() const;
     const Style style;
     Icon icon;
-    bool arrow = false, compact = false;
+    bool arrow = false, compact = false, dot = false;
     juce::Colour onBack, onText;
     juce::Colour textColour = colours::textSoft;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FlatButton)

@@ -13,7 +13,8 @@ public:
     std::function<void()> onChange;          // it has appeared or disappeared
     std::function<void(int octave)> onOctave;
 
-    void say(const juce::String& strong, const juce::String& rest = {}, bool problem = false);
+    int say(const juce::String& strong, const juce::String& rest = {}, bool problem = false); // returns its number
+    int message() const { return isOpen() ? number : 0; }
     void offerOctaves(int chosen, bool heard); // after say()
     void close();
     bool isOpen() const { return main.isNotEmpty(); }
@@ -24,6 +25,7 @@ public:
 
 private:
     juce::String main, more;
+    int number = 0;
     bool isProblem = false, octaves = false, matched = false;
     juce::Rectangle<int> textArea, labelArea, choiceArea;
     std::array<int, 4> numbers { 1, 3, 4, 5 };

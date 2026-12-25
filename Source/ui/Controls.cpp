@@ -63,6 +63,7 @@ FlatButton::FlatButton(const juce::String& name, Style s, Icon i) : juce::Button
 
 juce::Font FlatButton::labelFont() const
 {
+    if (style == Style::title) return font(15.0f, true);
     return font(13.0f, style == Style::solid || (style == Style::segment && getToggleState()));
 }
 
@@ -72,7 +73,7 @@ int FlatButton::idealWidth() const
     const int padding = compact ? (arrow ? 12 : 18) : style == Style::segment ? 28 : style == Style::solid ? 24 : 16;
     // A segment becomes semi-bold when chosen: always leave room for that.
     const auto widest = style == Style::segment ? font(13.0f, true) : labelFont();
-    return juce::GlyphArrangement::getStringWidthInt(widest, getButtonText()) + padding + 1 + (arrow ? 20 : 0);
+    return juce::GlyphArrangement::getStringWidthInt(widest, getButtonText()) + padding + 1 + (arrow ? 20 : 0) + (style == Style::title ? 13 : 0);
 }
 
 void FlatButton::paintButton(juce::Graphics& g, bool over, bool down)
@@ -86,7 +87,7 @@ void FlatButton::paintButton(juce::Graphics& g, bool over, bool down)
     else if (style == Style::segment && on) { g.setColour(colours::strong); g.fillRoundedRectangle(area, 5.0f); }
     else if (over || down) { g.setColour(colours::raised); g.fillRoundedRectangle(area, 5.0f); }
 
-    const bool bright = style == Style::solid || style == Style::round || (style == Style::segment && on) || over;
+    const bool bright = style == Style::solid || style == Style::title || style == Style::round || (style == Style::segment && on) || over;
     auto colour = style == Style::plain && on ? colours::accent : bright ? colours::text : textColour;
     if (lamp) colour = onText;
     if (style == Style::round && down) colour = colours::well;
@@ -104,10 +105,17 @@ void FlatButton::paintButton(juce::Graphics& g, bool over, bool down)
     }
     else
     {
-        auto textArea = getLocalBounds().reduced(compact ? 2 : style == Style::plain ? 8 : 12, 0);
+        auto textArea = getLocalBounds().reduced(compact ? 2 : style == Style::plain || style == Style::title ? 8 : 12, 0);
         if (arrow) textArea.removeFromRight(20);
+        if (style == Style::title) textArea.removeFromRight(13);
         g.setFont(labelFont());
         g.drawText(getButtonText(), textArea, arrow ? juce::Justification::centredLeft : juce::Justification::centred, true);
+        if (style == Style::title) textArea.setWidth(textArea.getWidth() + 13);
+        if (dot)
+        {
+            const float after = juce::jmin((float)textArea.getRight() - 6.0f, (float)textArea.getX() + juce::GlyphArrangement::getStringWidth(labelFont(), getButtonText()) + 7.0f);
+            g.fillEllipse(after, area.getCentreY() - 3.0f, 6.0f, 6.0f);
+        }
         if (arrow) strokeIcon(g, arrowPath(), { (float)textArea.getRight() + 4.0f, (area.getHeight() - iconSize) / 2 });
     }
     if (hasKeyboardFocus(false)) { g.setColour(colours::accent); g.drawRoundedRectangle(area.reduced(1.0f), 5.0f, 2.0f); }

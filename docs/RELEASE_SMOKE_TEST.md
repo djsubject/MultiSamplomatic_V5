@@ -22,6 +22,9 @@ Final package smoke test pending. Use project copies and retain Alpha 8 as fallb
 - [ ] In the new window, change every value of the sound panel for one and for several sounds by dragging, with Shift, with the wheel while held, and by typing; verify the bars in the list, one undo per change, and the same values in the classic window. Record Level and Pan automation from the panel in REAPER and play it back.
 - [ ] In the new window, set Start, End and the loop on the waveform and by typing, with Snap to zero on and off, move the whole loop, reverse the sound, and verify the same positions and zoom in the classic window; enlarge the waveform and return with Esc.
 - [ ] In the new window, open a project with filter CC assignments from an earlier version and verify that they work; learn another controller, change and invert its range, remove it and undo. Drag the envelope points and the filter graph for one and several sounds, switch between a separate and a shared filter, and verify the same values in the classic window.
+- [ ] In the new window, drag files and a folder from Explorer over the map at different heights and over the rest of the window; verify that the zones match the preview, change the octave in the strip, and undo. Try a damaged file and more files than there are empty slots; verify that nothing changes.
+- [ ] In the new window, import several REAPER items with the listener running, without it, and with nothing selected; import from the script itself as well.
+- [ ] In the new window, save, change and open kits, undo opening, export with samples and open the moved folder; locate missing files from a folder and one by one, and replace the file of a sound.
 
 - [ ] Verify independent loops, WAV loop import and zero snap.
 - [ ] Verify choke, all RR modes, mute/solo and audition.

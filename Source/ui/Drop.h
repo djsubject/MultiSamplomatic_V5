@@ -11,10 +11,12 @@ class SoundFiles final : private juce::Thread
 public:
     // Of a folder, the files directly in it. Other files than audio are left out and counted.
     SoundFiles(const juce::StringArray& paths, const juce::String& audioWildcard);
+    struct Part { juce::File file; double start = 0.0, end = 0.0; }; // in seconds, both zero = the whole file
+    explicit SoundFiles(std::vector<Part>); // in this order, one file can be there several times
     ~SoundFiles() override;
     static bool anyAudio(const juce::StringArray& paths, const juce::String& audioWildcard); // folders count
 
-    const std::vector<juce::File>& files() const { return found; } // sorted by name
+    const std::vector<Part>& parts() const { return found; } // files are sorted by name
     int count() const { return (int)found.size(); }
     int leftOut() const { return others; }
 
@@ -24,8 +26,8 @@ public:
 
 private:
     void run() override;
-    std::optional<double> hear(const juce::File&, juce::AudioFormatManager&) const;
-    std::vector<juce::File> found;
+    std::optional<double> hear(const Part&, juce::AudioFormatManager&) const;
+    std::vector<Part> found;
     int others = 0;
     std::vector<notes::SampleFile> infos;
     std::optional<int> heard;

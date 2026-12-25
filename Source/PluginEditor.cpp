@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "ui/ReaperImport.h"
 #include <vector>
 #include <algorithm>
 #include <cstdint>
@@ -1643,7 +1644,7 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
 }
 
 
-static juce::File reaperBridgeFolder()
+juce::File reaperBridgeFolder()
 {
     return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("MultiSamplOmaticV4");
 }
@@ -1839,6 +1840,7 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
         return;
     bridgePollCounter = 0;
 
+    if (ui::ReaperImport::isAnyWaiting()) return; // it is for another window
     const auto importFile = getReaperBridgeFolder().getChildFile("reaper_import.txt");
     if (!importFile.existsAsFile()) return;
     const auto content = importFile.loadFileAsString();

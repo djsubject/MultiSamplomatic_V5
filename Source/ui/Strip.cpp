@@ -26,7 +26,7 @@ Strip::Strip()
     closeButton.onClick = [this] { close(); };
 }
 
-void Strip::say(const juce::String& strong, const juce::String& rest, bool problem)
+int Strip::say(const juce::String& strong, const juce::String& rest, bool problem)
 {
     const bool wasOpen = isOpen();
     main = strong; more = rest; isProblem = problem; octaves = false;
@@ -35,6 +35,7 @@ void Strip::say(const juce::String& strong, const juce::String& rest, bool probl
     resized();
     repaint();
     if (!wasOpen && onChange) onChange();
+    return ++number;
 }
 
 void Strip::offerOctaves(int chosen, bool heard)

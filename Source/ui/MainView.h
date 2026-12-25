@@ -1,6 +1,8 @@
 #pragma once
 #include "Adding.h"
 #include "KeyMap.h"
+#include "KitFiles.h"
+#include "ReaperImport.h"
 #include "SoundList.h"
 #include "SoundPanel.h"
 
@@ -42,6 +44,8 @@ private:
     void undoOrRedo(bool redo);
     void refresh();
     void showValueInList();
+    void showAddMenu(juce::Component& target);
+    void newSoundsShown();
     void shareActiveSlot();
     std::optional<juce::Point<float>> pointOnMap(int x, int y) const;
     juce::String hintUnderMouse() const;
@@ -54,7 +58,7 @@ private:
     int shownPitchMode = 0, shownActivePitchMode = 0;
     juce::Rectangle<int> pagesArea;
 
-    juce::Label title, pitchLabel, hint, masterLabel;
+    juce::Label pitchLabel, hint, masterLabel;
     FlatButton undoButton { "Undo", FlatButton::Style::plain, FlatButton::Icon::undo };
     FlatButton redoButton { "Redo", FlatButton::Style::plain, FlatButton::Icon::redo };
     FlatButton mapButton { "Map", FlatButton::Style::segment }, mixerButton { "Mixer", FlatButton::Style::segment }, liveButton { "Live", FlatButton::Style::segment };
@@ -64,6 +68,9 @@ private:
     SoundPanel panel { processor, sounds };
     Strip strip;
     Adding adding { processor, sounds, keyMap, strip };
+    KitFiles kits { processor, sounds, strip };
+    ReaperImport reaper { processor, sounds, adding, strip };
+    FlatButton kitButton { "Kit", FlatButton::Style::title }, missingButton { "Missing files" };
     Placeholder placeholder;
     FlatButton addButton { "Add sounds", FlatButton::Style::solid };
     FlatButton pitchButton { "Pitch mode" }, followButton { "Follow keys" }, sizeButton { "Size" };

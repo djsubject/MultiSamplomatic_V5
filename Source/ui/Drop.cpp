@@ -10,7 +10,7 @@ namespace
 
 SoundFiles::SoundFiles(const juce::StringArray& paths, const juce::String& wildcard) : juce::Thread("Sample files")
 {
-    const auto add = [&](const juce::File& file) { if (isAudio(file, wildcard)) found.push_back(file); else ++others; };
+    const auto add = [&](const juce::File& file) { if (isAudio(file, wildcard)) found.push_back({ file }); else ++others; };
     for (const auto& path : paths)
     {
         const juce::File file(path);
@@ -18,7 +18,12 @@ SoundFiles::SoundFiles(const juce::StringArray& paths, const juce::String& wildc
         else for (const auto& inside : file.findChildFiles(juce::File::findFiles | juce::File::ignoreHiddenFiles, false)) add(inside);
     }
     // Windows starts with the file under the mouse.
-    std::stable_sort(found.begin(), found.end(), [](const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural(b.getFileName()) < 0; });
+    std::stable_sort(found.begin(), found.end(), [](const Part& a, const Part& b) { return a.file.getFileName().compareNatural(b.file.getFileName()) < 0; });
+    if (found.empty() || !startThread()) run();
+}
+
+SoundFiles::SoundFiles(std::vector<Part> parts) : juce::Thread("Sample files"), found(std::move(parts))
+{
     if (found.empty() || !startThread()) run();
 }
 
@@ -44,7 +49,7 @@ void SoundFiles::run()
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     std::vector<notes::SampleFile> read;
-    for (const auto& file : found)
+    for (const auto& [file, start, end] : found)
     {
         if (threadShouldExit()) return;
         notes::SampleFile info { file.getFileName(), {}, {} };
@@ -81,13 +86,16 @@ void SoundFiles::run()
     finished.store(true);
 }
 
-std::optional<double> SoundFiles::hear(const juce::File& file, juce::AudioFormatManager& formats) const
+std::optional<double> SoundFiles::hear(const Part& part, juce::AudioFormatManager& formats) const
 {
-    const std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+    const std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(part.file));
     if (reader == nullptr || reader->sampleRate <= 0.0 || reader->numChannels == 0) return {};
-    const int length = (int)juce::jmin(reader->lengthInSamples, (juce::int64)(reader->sampleRate * 3.0));
+    const auto from = (juce::int64)(part.start * reader->sampleRate);
+    // A very short part is not enough for the pitch, but its note usually goes on in the file.
+    const auto to = part.end > part.start ? juce::jmin(reader->lengthInSamples, (juce::int64)(juce::jmax(part.end, part.start + 0.8) * reader->sampleRate)) : reader->lengthInSamples;
+    const int length = (int)juce::jlimit((juce::int64)0, (juce::int64)(reader->sampleRate * 3.0), to - from);
     juce::AudioBuffer<float> audio(1, juce::jmax(1, length));
-    if (length <= 0 || !reader->read(&audio, 0, length, 0, true, false)) return {};
+    if (length <= 0 || !reader->read(&audio, 0, length, from, true, false)) return {};
     // Half the usual sample rate is plenty for the pitch and four times faster.
     const int step = juce::jmax(1, juce::roundToInt(reader->sampleRate / 24000.0));
     float* samples = audio.getWritePointer(0);

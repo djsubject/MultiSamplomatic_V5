@@ -129,7 +129,9 @@ public:
     };
     // Fills the first empty slots, in one undo step. Returns them in the same order. If there is no room
     // for all sounds, or one of the files cannot be read, nothing changes and the result is empty.
-    std::vector<int> addSounds(const std::vector<NewSound>& sounds, juce::File& unreadable);
+    // With a first slot, the files go to the slots from there on. Slots that are in use keep their keys and
+    // sound settings, only the part to play and the loop points start anew. A missing file is never replaced.
+    std::vector<int> addSounds(const std::vector<NewSound>& sounds, juce::File& unreadable, int firstSlot = -1);
     bool deleteSlots(const std::array<bool, numSlots>& remove);
     Slot& getSlot(int i) { return slots[(size_t) juce::jlimit(0, numSlots - 1, i)]; }
     const Slot& getSlot(int i) const { return slots[(size_t) juce::jlimit(0, numSlots - 1, i)]; }
@@ -138,7 +140,14 @@ public:
     juce::String getSamplePath(int i) const;
     bool saveKitToFile(const juce::File& file) const;
     juce::Result savePortableKit(const juce::File& parent, juce::File& savedKit, int& missing);
-    int loadKitFromFile(const juce::File& file); // returns number of missing sample files, or -1 on failure
+    int loadKitFromFile(const juce::File& file, bool recordUndo = false); // returns number of missing sample files, or -1 on failure
+    void startNewKit(); // in one undo step; the master, the pitch mode and the view stay
+
+    // The kit file that the sounds were loaded from or saved to since the project was opened. Undo brings
+    // back the previous one. Message thread only, except for getKitFile.
+    juce::File getKitFile() const { const juce::ScopedLock lock(kitFileLock); return kitFile; }
+    void rememberKitFile(const juce::File& file); // call when it holds the current sounds
+    bool isKitChanged() const;                    // compared with that file, apart from the view
     std::atomic<int> globalCutoffCC { -1 }, globalResonanceCC { -1 };
     std::atomic<int> globalCutoffRange { 10100 }, globalResonanceRange { 10100 };
     std::array<std::atomic<int>, 120> ccValues {};
@@ -303,7 +312,15 @@ private:
         int globalCutoffRange = 10100, globalResonanceRange = 10100;
         float globalFilterCutoff = 12000.0f, globalFilterResonance = 0.707f, pitchBendRange = 24.0f;
         int pitchMode = classicPitchMode;
+        juce::File kitFile;
+        std::optional<std::pair<float, float>> master; // volume and pan, only where another kit was loaded
     };
+    juce::XmlElement createStateXml() const;
+    juce::int64 kitFingerprint() const;
+    void setKitFile(const juce::File& file) { const juce::ScopedLock lock(kitFileLock); kitFile = file; }
+    juce::CriticalSection kitFileLock;
+    juce::File kitFile;
+    std::map<juce::String, juce::int64> kitFingerprints; // of the files, when they were loaded or saved
     UndoSnapshot makeUndoSnapshot() const;
     void restoreUndoSnapshot(const UndoSnapshot& snapshot);
     void pruneUndoHistoryMemory();

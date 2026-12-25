@@ -60,8 +60,8 @@ void Adding::dragEnded()
 void Adding::update()
 {
     if (current && !current->byNote && current->files->isRead()) { readNotes(); current = map.showDrop(*current, map.dropPoint()); }
+    if (placed && placed->message != strip.message()) placed.reset(); // closed, or there is another message
     if (placed && !isStillPlaced()) { placed.reset(); strip.close(); }
-    if (!strip.isOpen()) placed.reset();
 }
 
 void Adding::drop(const juce::StringArray& paths, std::optional<juce::Point<float>> onMap)
@@ -72,6 +72,15 @@ void Adding::drop(const juce::StringArray& paths, std::optional<juce::Point<floa
     auto wanted = map.showDrop(*current, onMap);
     dragEnded();
     add(wanted);
+}
+
+void Adding::addParts(std::vector<SoundFiles::Part> parts)
+{
+    Drop drop;
+    drop.files = std::make_shared<SoundFiles>(std::move(parts));
+    const auto& infos = drop.files->wait(); // before asking what has been heard
+    drop.byNote = layOut(infos, drop.files->heardOctave().value_or(notes::usualOctave), sounds);
+    add(drop);
 }
 
 void Adding::add(Drop& drop)
@@ -87,35 +96,41 @@ void Adding::add(Drop& drop)
     }
 
     if (!drop.band) drop.band = Band::byNote;
-    const bool byNote = *drop.band == Band::byNote, unknown = byNote && drop.byNote->zones.empty();
+    const auto& parts = drop.files->parts();
+    juce::StringArray different;
+    for (const auto& part : parts) different.addIfNotAlreadyThere(part.file.getFullPathName());
+    const bool repeated = different.size() < count; // then the name cannot tell their notes
+    const bool byNote = *drop.band == Band::byNote, unknown = byNote && (repeated || drop.byNote->zones.empty());
     if (unknown)
     {
         // Above what is there, or from C3 up.
         int highest = -1;
         for (int i = 0; i < Processor::numSlots; ++i) if (sounds.exists(i)) highest = juce::jmax(highest, sounds.zoneOf(i).high);
-        drop.band = Band::spread;
+        drop.band = repeated ? Band::oneKeyEach : Band::spread;
         drop.height = 0.9f;
-        drop.note = highest < 0 || highest + count * 5 > 127 ? 48 : highest + 1;
+        drop.note = highest < 0 || highest + count * (repeated ? 1 : 5) > 127 ? 48 : highest + 1;
     }
     const auto zones = drop.zones();
     std::vector<Processor::NewSound> added;
     for (int i = 0; i < count; ++i)
     {
         const auto& z = zones[(size_t)i];
-        added.push_back({ drop.files->files()[(size_t)i], z.low, z.root, z.high, z.bottom, z.top, z.robin });
+        const auto& part = parts[(size_t)i];
+        added.push_back({ part.file, z.low, z.root, z.high, z.bottom, z.top, z.robin, part.start, part.end });
     }
     juce::File unreadable;
     juce::MouseCursor::showWaitCursor();
     const auto slots = sounds.add(added, unreadable);
     juce::MouseCursor::hideWaitCursor();
     if (slots.empty()) { strip.say("Nothing was added. ", unreadable.getFileName() + " cannot be read as audio.", true); return; }
-    lastFolder = drop.files->files().front().getParentDirectory();
+    lastFolder = parts.front().file.getParentDirectory();
     map.showSounds(slots);
     if (onAdded) onAdded();
 
     const auto& reading = drop.byNote->reading;
     Placed now;
-    if (unknown) now.strong = "No notes in the names or headers", now.rest = ": " + countOf(count, "sound") + " spread from " + noteName(zones.front().low);
+    if (unknown && repeated) now.strong = countOf(count, "sound") + " added", now.rest = ", one key each from " + noteName(zones.front().low);
+    else if (unknown) now.strong = "No notes in the names or headers", now.rest = ": " + countOf(count, "sound") + " spread from " + noteName(zones.front().low);
     else if (byNote)
     {
         now.strong = countOf(reading.found, "sound") + " placed by note";
@@ -141,7 +156,7 @@ void Adding::add(Drop& drop)
 
 void Adding::showPlaced()
 {
-    strip.say(placed->strong, placed->rest);
+    placed->message = strip.say(placed->strong, placed->rest);
     if (placed->named) strip.offerOctaves(placed->octave, placed->heard == placed->octave);
 }
 

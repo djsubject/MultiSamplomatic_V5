@@ -16,6 +16,7 @@ public:
     void dragOver(const juce::StringArray& paths, std::optional<juce::Point<float>> onMap);
     void dragEnded(); // without a drop
     void drop(const juce::StringArray& paths, std::optional<juce::Point<float>> onMap);
+    void addParts(std::vector<SoundFiles::Part>); // by note, or one key each if they are parts of the same file
     void chooseFiles();
     void update(); // call regularly
 
@@ -37,6 +38,7 @@ private:
         std::optional<int> heard;
         bool named = false; // the octave is open
         juce::String strong, rest;
+        int message = 0;
     };
     void showPlaced();
     bool isStillPlaced();

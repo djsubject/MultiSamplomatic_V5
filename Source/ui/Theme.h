@@ -15,7 +15,7 @@ namespace colours
 // Inter is embedded so that the window looks the same on every computer. Sizes are em heights in pixels.
 juce::Font font(float size, bool semiBold = false);
 
-// Menus in the style of the new window.
+// Menus in the style of the window.
 class Theme final : public juce::LookAndFeel_V4
 {
 public:

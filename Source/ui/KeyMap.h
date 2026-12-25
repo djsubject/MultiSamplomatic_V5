@@ -6,7 +6,7 @@
 namespace ui
 {
 // Keys x velocities with every zone, the keyboard that plays them, and an overview of all 128 keys.
-// The part in view is the one saved in the project, shared with the classic window.
+// The part in view is the one saved in the project.
 class KeyMap final : public juce::Component, public juce::TooltipClient
 {
 public:

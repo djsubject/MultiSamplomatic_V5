@@ -20,7 +20,7 @@ A streamlined, multi-output sampler designed around working quickly with audio s
 - 516 host automation parameters, grouped by slot.
 - Missing sample protection, manual and folder-based recovery, and portable kits with copied audio. See [sample management](docs/RELEASE2_SAMPLE_MANAGEMENT.md).
 - Project state and reusable kits.
-- A scalable window with Map, Mixer and Live pages; the classic window with its Compact and Classic layouts is still included.
+- A scalable window with Map, Mixer and Live pages.
 - Optional Windows REAPER bridge for importing selected Arrange audio items, keeping trim boundaries and optionally rendering altered pitch or playback rate.
 
 - Optional strict graphical zero-crossing snap, sample-level waveform zoom and anti-click fades.
@@ -54,10 +54,6 @@ The REAPER Lua bridge currently uses Windows AppData paths and is not supported 
 ![Velocity layers sharing one key zone](docs/screenshots/velocity-layers.png)
 
 ![Loop in the enlarged waveform](docs/screenshots/loop-crossfade.png)
-
-![Classic window, Compact layout](docs/screenshots/compact.png)
-
-![Classic window, Classic layout](docs/screenshots/classic.png)
 
 See the [V5.1 feature guide](docs/V5.1_FEATURE_GUIDE.md) for new controls and changes since the illustrated manual.
 

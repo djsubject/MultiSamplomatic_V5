@@ -3,6 +3,8 @@
 
 namespace ui
 {
+void publishActiveSlot(int slot); // where the scripts in REAPER import to
+
 // Takes audio items that are selected in REAPER, with the part of the file that each one plays. A script
 // that runs in REAPER, the bridge listener, answers through files in a folder.
 class ReaperImport final

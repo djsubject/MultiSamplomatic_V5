@@ -108,7 +108,6 @@ public:
     juce::String audioFileWildcard() const { return formatManager.getWildcardForAllFormats(); }
     void assignNextAvailableKey(int slot);
     bool hasSlotBeenAssigned(int slot) const { return slot >= 0 && slot < numSlots && slotWasAssigned[(size_t)slot].load(); }
-    bool importSampleWithTrim(int slot, const juce::File& file, double startSeconds, double endSeconds);
     bool requestAudition(int slot);
     void releaseAudition() noexcept { heldAuditionSlot.store(-1); }
     // GUI publishes a single held key; audio thread owns all voices.
@@ -117,7 +116,6 @@ public:
     std::array<std::atomic<unsigned int>, 128> heldMidiKeys {};
     std::atomic<int> heldKeyboardNote { -1 };
     void clearSample(int slot);
-    int duplicateZone(int source, int low, int root, int high, int vlo, int vhi);
     // Copies to the first empty slots, in one undo step. Returns the new slots in the same order,
     // or nothing if there is no room for all of them.
     std::vector<int> duplicateSlots(const std::vector<int>& sources);
@@ -132,10 +130,8 @@ public:
     // With a first slot, the files go to the slots from there on. Slots that are in use keep their keys and
     // sound settings, only the part to play and the loop points start anew. A missing file is never replaced.
     std::vector<int> addSounds(const std::vector<NewSound>& sounds, juce::File& unreadable, int firstSlot = -1);
-    bool deleteSlots(const std::array<bool, numSlots>& remove);
     Slot& getSlot(int i) { return slots[(size_t) juce::jlimit(0, numSlots - 1, i)]; }
     const Slot& getSlot(int i) const { return slots[(size_t) juce::jlimit(0, numSlots - 1, i)]; }
-    juce::String getSampleName(int i) const;
     bool isSampleMissing(int i) const;
     juce::String getSamplePath(int i) const;
     bool saveKitToFile(const juce::File& file) const;
@@ -169,9 +165,8 @@ public:
     int getActivePitchMode() const noexcept { return activePitchMode.load(); } // what is really used: classic or a pitch shifter
     void setPitchMode(int mode);
     const ReaperPitchShiftApi& getReaperPitchShift() const noexcept { return reaperPitchShift; }
-    std::atomic<bool> midiFollowSelection { true }; // MIDI notes select their corresponding GUI lane
+    std::atomic<bool> midiFollowSelection { true }; // MIDI notes select their sound
     std::atomic<int> lastMidiTriggeredSlot { -1 };
-    std::atomic<unsigned int> midiTriggerSerial { 0 };
     std::array<std::atomic<unsigned int>, numSlots> slotTriggerCount {}; // notes started by MIDI or the on-screen keyboard
     std::array<std::atomic<bool>, numSlots> activeSlotVoices {};
     std::atomic<int> voiceCount { 0 };            // playing now, fading ones included
@@ -183,10 +178,6 @@ public:
     // Fades out everything that sounds, whatever holds it. Safe to call from any thread: the audio
     // thread does it at the start of its next block. Notes that arrive later play normally.
     void stopAllNotes() noexcept { stopRequested.store(true); }
-    // Number of visible lanes, including one spare empty lane (max 128).
-    std::atomic<int> laneCount { 1 };
-    std::atomic<bool> mappingOpen { false };
-    std::atomic<int> mappingHeight { 240 };
     std::atomic<float> mappingSpan { 128.0f }, mappingStart { 0.0f };
     std::atomic<bool> mappingFollow { true };
     std::atomic<bool> waveformAutoZoom { false };
@@ -315,7 +306,6 @@ private:
         float masterValue = 0.0f;
         std::array<SlotSnapshot, numSlots> slots;
         std::array<int, 17> rrModes {};
-        int laneCount = 1;
         bool globalFilterMode = false, globalFilterEnabled = false, midiFollowSelection = true;
         int globalFilterType = 0, globalCutoffCC = -1, globalResonanceCC = -1;
         int globalCutoffRange = 10100, globalResonanceRange = 10100;

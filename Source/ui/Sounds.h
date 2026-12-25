@@ -10,7 +10,7 @@ namespace ui
 using Processor = MultiSamplomaticAudioProcessor;
 using SlotSet = std::bitset<(size_t)Processor::numSlots>;
 
-// The values that the new window changes by dragging or typing, in the units shown to the user.
+// The values that the window changes by dragging or typing, in the units shown to the user.
 enum class Value
 {
     level,          // gain, 1 = 0 dB

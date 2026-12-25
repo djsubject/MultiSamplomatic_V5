@@ -1,7 +1,7 @@
 #include "SoundPanel.h"
 #include "SoundMenu.h"
 #include "Names.h"
-#include "../PluginEditor.h"
+#include "Settings.h"
 
 namespace ui
 {
@@ -46,7 +46,7 @@ SoundPanel::SoundPanel(Processor& p, Sounds& s) : processor(p), sounds(s),
     bend(s, Value::bend, SoundValue::Style::text, "Bend")
 {
     setName("Sound panel");
-    folded = juce::PropertiesFile(layoutOptions()).getBoolValue(foldedKey, false);
+    folded = juce::PropertiesFile(settingsOptions()).getBoolValue(foldedKey, false);
 
     const juce::String how = ". Shift is fine, Ctrl-click resets, double-click types";
     level.setTooltip("Level" + how);
@@ -180,7 +180,7 @@ void SoundPanel::setFolded(bool f)
     folded = f;
     fold.setIcon(f ? FlatButton::Icon::foldUp : FlatButton::Icon::foldDown);
     fold.setTooltip(f ? "Unfold the panel" : "Fold the panel to give more room to the view above");
-    juce::PropertiesFile prefs(layoutOptions());
+    juce::PropertiesFile prefs(settingsOptions());
     prefs.setValue(foldedKey, f);
     prefs.saveIfNeeded();
     resized();

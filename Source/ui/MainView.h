@@ -9,7 +9,7 @@
 
 namespace ui
 {
-// The new interface. PluginWindow decides its size and scale.
+// The whole interface. PluginWindow decides its size and scale.
 class MainView final : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:

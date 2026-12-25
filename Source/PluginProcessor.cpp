@@ -201,7 +201,6 @@ MultiSamplomaticAudioProcessor::MultiSamplomaticAudioProcessor()
 MultiSamplomaticAudioProcessor::UndoSnapshot MultiSamplomaticAudioProcessor::makeUndoSnapshot() const
 {
     UndoSnapshot state;
-    state.laneCount = laneCount.load();
     for (int g = 1; g <= 16; ++g) state.rrModes[g] = rrMode[g].load();
     state.globalCutoffRange = globalCutoffRange.load(); state.globalResonanceRange = globalResonanceRange.load();
     state.globalCutoffCC = globalCutoffCC.load(); state.globalResonanceCC = globalResonanceCC.load();
@@ -298,7 +297,6 @@ void MultiSamplomaticAudioProcessor::restoreUndoSnapshot(const UndoSnapshot& sta
         dest.filterResonance.store(source.filterResonance); dest.filterType.store(source.filterType);
         dest.polyphony.store(source.polyphony);
     }
-    laneCount.store(state.laneCount);
     globalCutoffRange.store(state.globalCutoffRange); globalResonanceRange.store(state.globalResonanceRange);
     globalCutoffCC.store(state.globalCutoffCC); globalResonanceCC.store(state.globalResonanceCC);
     globalFilterMode.store(state.globalFilterMode); globalFilterEnabled.store(state.globalFilterEnabled);
@@ -310,28 +308,6 @@ void MultiSamplomaticAudioProcessor::restoreUndoSnapshot(const UndoSnapshot& sta
     setKitFile(state.kitFile);
     if (state.master) { editMasterFromUI(1, state.master->first); editMasterFromUI(2, state.master->second); }
     notifyStateChanged();
-}
-
-int MultiSamplomaticAudioProcessor::duplicateZone(int source, int low, int root, int high, int vlo, int vhi)
-{
-    if (source < 0 || source >= numSlots || low < 0 || low > root || root > high || high > 127
-        || vlo < 1 || vlo > vhi || vhi > 127) return -1;
-    auto state = makeUndoSnapshot();
-    if (!state.slots[(size_t)source].sample) return -1;
-    int dest = -1;
-    for (int i = 0; i < numSlots; ++i)
-        if (!state.slots[(size_t)i].sample) { dest = i; break; }
-    if (dest < 0) return -1;
-    auto& copy = state.slots[(size_t)dest];
-    copy = state.slots[(size_t)source];
-    copy.assigned = true;
-    copy.lowKey = low; copy.midiNote = root; copy.highKey = high;
-    copy.lowVelocity = vlo; copy.highVelocity = vhi;
-    state.laneCount = juce::jmax(state.laneCount, juce::jmin(numSlots, dest + 2));
-    recordUndoState();
-    restoreUndoSnapshot(state);
-    pruneUndoHistoryMemory();
-    return dest;
 }
 
 std::vector<int> MultiSamplomaticAudioProcessor::duplicateSlots(const std::vector<int>& sources)
@@ -349,7 +325,6 @@ std::vector<int> MultiSamplomaticAudioProcessor::duplicateSlots(const std::vecto
         copies.push_back(dest);
     }
     if (copies.empty()) return {};
-    state.laneCount = juce::jmax(state.laneCount, juce::jmin(numSlots, copies.back() + 2));
     recordUndoState();
     restoreUndoSnapshot(state);
     pruneUndoHistoryMemory();
@@ -393,47 +368,12 @@ std::vector<int> MultiSamplomaticAudioProcessor::addSounds(const std::vector<New
             slot.end = (float)juce::jlimit((double)slot.start + 0.0001, 1.0, sound.endSeconds / seconds);
         }
     }
-    state.laneCount = juce::jmax(state.laneCount, juce::jmin(numSlots, added.back() + 2));
     recordUndoState();
     restoreUndoSnapshot(state);
     for (size_t i = 0; i < sounds.size(); ++i) applyEmbeddedWaveLoop(added[i], sounds[i].file);
     pruneUndoHistoryMemory();
     notifyStateChanged();
     return added;
-}
-
-bool MultiSamplomaticAudioProcessor::deleteSlots(const std::array<bool, numSlots>& remove)
-{
-    auto state = makeUndoSnapshot();
-    const int count = juce::jlimit(1, numSlots, state.laneCount);
-    int write = 0;
-    bool changed = false;
-    for (int read = 0; read < count; ++read)
-    {
-        if (remove[(size_t)read]) { changed = true; continue; }
-        if (write != read) state.slots[(size_t)write] = state.slots[(size_t)read];
-        ++write;
-    }
-    if (!changed) return false;
-    // Keep cleared lanes, but ensure a fresh spare lane at the end.
-    int visible = write;
-    if (visible == 0 || state.slots[(size_t)(visible - 1)].assigned
-        || state.slots[(size_t)(visible - 1)].sample)
-        visible = juce::jmin(numSlots, visible + 1);
-    if (write == count - 1 && visible == count && remove[(size_t)(count - 1)]
-        && !slotWasAssigned[(size_t)(count - 1)].load()
-        && !std::atomic_load(&slots[(size_t)(count - 1)].sample)) return false;
-    for (int i = write; i < numSlots; ++i)
-    {
-        auto& slot = state.slots[(size_t)i];
-        slot = SlotSnapshot{};
-        slot.midiNote = slot.lowKey = slot.highKey = defaultMidiNoteForSlot(i);
-    }
-    state.laneCount = juce::jmax(1, visible);
-    recordUndoState();
-    restoreUndoSnapshot(state);
-    pruneUndoHistoryMemory();
-    return true;
 }
 
 void MultiSamplomaticAudioProcessor::pruneUndoHistoryMemory()
@@ -672,8 +612,6 @@ bool MultiSamplomaticAudioProcessor::loadSample(int index, const juce::File& fil
     if (data == nullptr) return false;
     setSlotSample(index, data);
     slotWasAssigned[(size_t)index].store(true);
-    // Always expose one empty lane after the highest loaded slot.
-    laneCount.store(juce::jmax(laneCount.load(), juce::jmin(numSlots, index + 2)));
     return true;
 }
 
@@ -733,37 +671,6 @@ void MultiSamplomaticAudioProcessor::assignNextAvailableKey(int index)
     target.highKey.store(preferred);
 }
 
-bool MultiSamplomaticAudioProcessor::importSampleWithTrim(int index, const juce::File& file, double startSeconds, double endSeconds)
-{
-    if (index < 0 || index >= numSlots || startSeconds < 0.0 || endSeconds <= startSeconds)
-        return false;
-    if (isSampleMissing(index)) return false;
-    const bool wasPreviouslyAssigned = hasSlotBeenAssigned(index);
-    if (!loadSample(index, file))
-        return false;
-
-    const auto sample = std::atomic_load(&slots[(size_t)index].sample);
-    if (sample == nullptr || sample->audio.getNumSamples() <= 0 || sample->sourceRate <= 0.0)
-        return false;
-
-    const double sourceDuration = (double)sample->audio.getNumSamples() / sample->sourceRate;
-    if (sourceDuration <= 0.0 || startSeconds >= sourceDuration)
-        return false;
-
-    const float start = (float)juce::jlimit(0.0, 0.9999, startSeconds / sourceDuration);
-    const float end = (float)juce::jlimit((double)start + 0.0001, 1.0, endSeconds / sourceDuration);
-    if (end <= start) return false;
-
-    slots[(size_t)index].muted.store(false);
-    slots[(size_t)index].soloed.store(false);
-    slots[(size_t)index].start.store(start);
-    slots[(size_t)index].end.store(end);
-    applyEmbeddedWaveLoop(index, file);
-    if (!wasPreviouslyAssigned) assignNextAvailableKey(index);
-    notifyStateChanged();
-    return true;
-}
-
 bool MultiSamplomaticAudioProcessor::requestAudition(int index)
 {
     if (index < 0 || index >= numSlots) return false;
@@ -809,12 +716,6 @@ void MultiSamplomaticAudioProcessor::clearSample(int index)
     slot.filterCutoff.store(12000.0f);
     slot.filterResonance.store(0.707f);
     slot.filterType.store(0);
-}
-
-juce::String MultiSamplomaticAudioProcessor::getSampleName(int i) const
-{
-    auto s = std::atomic_load(&getSlot(i).sample);
-    return s == nullptr ? juce::String("Empty") : (s->audio.getNumSamples() == 0 ? juce::String("Missing: ") : juce::String{}) + juce::File(s->path).getFileName();
 }
 
 bool MultiSamplomaticAudioProcessor::isSampleMissing(int i) const
@@ -948,7 +849,6 @@ void MultiSamplomaticAudioProcessor::triggerMappedNote(int note, int velocity, i
             if (!keyboardVoice)
             {
                 lastMidiTriggeredSlot.store(i);
-                midiTriggerSerial.fetch_add(1);
             }
         }
 }
@@ -1878,8 +1778,6 @@ juce::XmlElement MultiSamplomaticAudioProcessor::createStateXml() const
     xml.setAttribute("stateVersion", 9);
     xml.setAttribute("masterVolume", masterVolume.load());
     xml.setAttribute("masterPan", masterPan.load());
-    xml.setAttribute("mappingOpen", mappingOpen.load());
-    xml.setAttribute("mappingHeight", mappingHeight.load());
     xml.setAttribute("mappingSpan", (double)mappingSpan.load());
     xml.setAttribute("mappingStart", (double)mappingStart.load());
     xml.setAttribute("mappingFollow", mappingFollow.load());
@@ -1895,7 +1793,6 @@ juce::XmlElement MultiSamplomaticAudioProcessor::createStateXml() const
             v->setAttribute("width", (double)entry.second.width);
         }
     }
-    xml.setAttribute("laneCount", juce::jlimit(1, numSlots, laneCount.load()));
     for (int i = 0; i < numSlots; ++i)
     {
         auto& s = slots[(size_t)i];
@@ -2106,8 +2003,8 @@ bool MultiSamplomaticAudioProcessor::isKitChanged() const
 juce::int64 MultiSamplomaticAudioProcessor::kitFingerprint() const
 {
     auto xml = createStateXml();
-    for (const char* view : { "mappingOpen", "mappingHeight", "mappingSpan", "mappingStart", "mappingFollow", "waveformAutoZoom",
-                              "waveformSnapZero", "midiFollowSelection", "laneCount" })
+    for (const char* view : { "mappingSpan", "mappingStart", "mappingFollow", "waveformAutoZoom",
+                              "waveformSnapZero", "midiFollowSelection" })
         xml.removeAttribute(view);
     xml.deleteAllChildElementsWithTagName("WAVEFORMVIEW");
     return xml.toString(juce::XmlElement::TextFormat().singleLine()).hashCode64();
@@ -2134,8 +2031,6 @@ void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int s
     pitchBendRange.store(juce::jlimit(0.0f, 24.0f, (float)xml->getDoubleAttribute("pitchBendRange", 24.0)));
     setPitchMode(xml->getIntAttribute("pitchShiftMode", classicPitchMode));
     midiFollowSelection.store(xml->getBoolAttribute("midiFollowSelection", true));
-    mappingOpen.store(xml->getBoolAttribute("mappingOpen", false));
-    mappingHeight.store(juce::jlimit(160, 420, xml->getIntAttribute("mappingHeight", 240)));
     mappingSpan.store(juce::jlimit(4.0f, 128.0f, (float)xml->getDoubleAttribute("mappingSpan", 128.0)));
     mappingStart.store(juce::jlimit(0.0f, 128.0f - mappingSpan.load(), (float)xml->getDoubleAttribute("mappingStart", 0.0)));
     mappingFollow.store(xml->getBoolAttribute("mappingFollow", true));
@@ -2155,7 +2050,6 @@ void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int s
             waveformViews[path] = { juce::jlimit(0.0, 1.0 - width, x), width };
         }
     }
-    laneCount.store(1);
     for (int i = 0; i < numSlots; ++i)
     {
         slotWasAssigned[(size_t)i].store(false);
@@ -2221,13 +2115,8 @@ void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int s
             missing->path = path;
             setSlotSample(i, missing);
             slotWasAssigned[(size_t)i].store(true);
-            laneCount.store(juce::jmax(laneCount.load(), juce::jmin(numSlots, i + 2)));
         }
     }
-    // Older projects have no laneCount attribute; loaded slots determine their
-    // visible extent. Newer projects also preserve deliberately empty lanes.
-    laneCount.store(juce::jlimit(1, numSlots, juce::jmax(laneCount.load(),
-        (int)xml->getIntAttribute("laneCount", laneCount.load()))));
     ++waveformViewRevision;
 }
 

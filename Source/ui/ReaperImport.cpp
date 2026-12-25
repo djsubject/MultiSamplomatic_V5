@@ -1,12 +1,17 @@
 #include "ReaperImport.h"
-#include "../PluginEditor.h"
 
 namespace ui
 {
 namespace
 {
-    juce::File requestFile() { return reaperBridgeFolder().getChildFile("reaper_import_request.txt"); }
-    juce::File answerFile() { return reaperBridgeFolder().getChildFile("reaper_import.txt"); }
+    // Where the plug-in and the scripts leave files for each other.
+    juce::File bridgeFolder()
+    {
+        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("MultiSamplOmaticV4");
+    }
+
+    juce::File requestFile() { return bridgeFolder().getChildFile("reaper_import_request.txt"); }
+    juce::File answerFile() { return bridgeFolder().getChildFile("reaper_import.txt"); }
     juce::int64 now() { return juce::Time::currentTimeMillis() / 1000; }
     constexpr int silentTooLong = 5; // seconds, as in the script
 
@@ -23,6 +28,13 @@ namespace
     }
 }
 
+void publishActiveSlot(int slot)
+{
+    const auto folder = bridgeFolder();
+    folder.createDirectory();
+    folder.getChildFile("active_slot.txt").replaceWithText(juce::String(slot));
+}
+
 ReaperImport::ReaperImport(Processor& p, Sounds& s, Adding& a, Strip& t) : processor(p), sounds(s), adding(a), strip(t) {}
 
 ReaperImport::~ReaperImport()
@@ -34,7 +46,7 @@ ReaperImport::~ReaperImport()
 
 juce::int64 ReaperImport::lastSignOfLife() const
 {
-    const auto folder = reaperBridgeFolder();
+    const auto folder = bridgeFolder();
     if (!folder.getChildFile("listener_ready.txt").existsAsFile()) return 0;
     return folder.getChildFile("listener_heartbeat.txt").loadFileAsString().trim().getLargeIntValue();
 }

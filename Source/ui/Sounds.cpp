@@ -36,7 +36,7 @@ namespace
     constexpr float shortest = 0.0001f; // the smallest part of a file that the engine plays
 
     // The nearest place where all channels are zero at the same moment, on straight lines between the
-    // samples. A silent channel sets no condition. The classic window finds the same places.
+    // samples. A silent channel sets no condition.
     std::optional<double> zeroCrossing(const Processor::SampleData& sample, double target, double radius, double low, double high)
     {
         const auto& audio = sample.audio;
@@ -390,7 +390,7 @@ double Sounds::seconds(int slot) const
 
 juce::Range<double> Sounds::limits(int slot, Value v) const
 {
-    // In float, like the stored positions and the classic window.
+    // In float, like the stored positions.
     const float start = (float)get(slot, Value::start), end = (float)get(slot, Value::end), gap = juce::jmin(shortest, end - start);
     const auto range = [](float low, float high) { return juce::Range<double>(low, juce::jmax(low, high)); };
     switch (v)

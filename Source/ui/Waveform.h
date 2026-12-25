@@ -5,8 +5,7 @@
 namespace ui
 {
 // The sample of the focused sound, with its trim and loop points. The markers stand at places in the file,
-// so they do not move when the sound is reversed. The visible part is remembered for each file, as in the
-// classic window.
+// so they do not move when the sound is reversed. The visible part is remembered for each file.
 class Waveform final : public juce::Component, public juce::TooltipClient, private juce::Timer
 {
 public:

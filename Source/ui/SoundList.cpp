@@ -105,7 +105,7 @@ void SoundList::visibilityChanged()
     sounds.leaveOut({});
 }
 
-// Notes, undo, the map and the classic window change things without telling this view.
+// Notes, undo and the map change things without telling this view.
 void SoundList::update()
 {
     const auto wanted = onlySelected ? juce::String() : forSearch(search.getText());

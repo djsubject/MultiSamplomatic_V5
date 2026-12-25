@@ -120,7 +120,7 @@ void KeyMap::refreshPicture(int slot, const std::shared_ptr<const Processor::Sam
     }
 }
 
-// Notes, automation, undo and the classic window change things without telling this view.
+// Notes, automation and undo change things without telling this view.
 void KeyMap::setStage(bool on)
 {
     if (std::exchange(stage, on) == on) return;

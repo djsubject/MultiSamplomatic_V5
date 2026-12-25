@@ -1,5 +1,5 @@
 #include "MainView.h"
-#include "../PluginEditor.h"
+#include "PitchMenu.h"
 
 namespace ui
 {
@@ -63,7 +63,7 @@ MainView::MainView(MultiSamplomaticAudioProcessor& p, juce::LookAndFeel& lookAnd
     mixerButton.onClick = [this] { showPage(Page::mixer); };
     liveButton.onClick = [this] { showPage(Page::live); };
     sizeButton.onClick = [this] { if (onSizeMenu) onSizeMenu(sizeButton); };
-    pitchButton.onClick = [this] { showPitchModeMenu(processor, pitchButton, [this] { refresh(); }, &theme); };
+    pitchButton.onClick = [this] { showPitchModeMenu(processor, pitchButton, [this] { refresh(); }); };
     followButton.onClick = [this]
     {
         processor.recordUndoState();

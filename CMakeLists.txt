@@ -29,8 +29,6 @@ juce_generate_juce_header(MultiSamplomaticV4)
 target_sources(MultiSamplomaticV4 PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginProcessor.h
-    Source/PluginEditor.cpp
-    Source/PluginEditor.h
     Source/ReaperPitchShift.cpp
     Source/ReaperPitchShift.h
     Source/ui/Adding.cpp
@@ -53,10 +51,13 @@ target_sources(MultiSamplomaticV4 PRIVATE
     Source/ui/Names.h
     Source/ui/NoteMap.cpp
     Source/ui/NoteMap.h
+    Source/ui/PitchMenu.cpp
+    Source/ui/PitchMenu.h
     Source/ui/PluginWindow.cpp
     Source/ui/PluginWindow.h
     Source/ui/ReaperImport.cpp
     Source/ui/ReaperImport.h
+    Source/ui/Settings.h
     Source/ui/SoundList.cpp
     Source/ui/SoundList.h
     Source/ui/SoundMenu.cpp

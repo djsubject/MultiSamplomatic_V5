@@ -4,24 +4,26 @@
 
 A streamlined, multi-output sampler designed around working quickly with audio samples and MIDI inside REAPER. Load individual hits, slice loops non-destructively, build layered instruments and route samples to separate mixer channels.
 
-![MultiSamplomatic V5 in Compact layout](docs/screenshots/compact.png)
+![MultiSamplomatic V5 in the Studio layout](docs/screenshots/studio.png)
 
 ## Features
 
 - 128 sample slots, dynamic lanes and 16 stereo output pairs.
 - Key and velocity zones, root-note tuning, per-slot polyphony, sample reverse and one-shot playback.
 - Waveform trimming, zoom and remembered source-file views.
-- Graphical volume ADSR, per-slot velocity sensitivity and optional inversion.
-- Global pitch mode: classic resampling or, in REAPER, its built-in length-preserving pitch shifters (élastique, SoundTouch, Rubber Band and others).
+- Graphical volume ADSR, plus a filter envelope with its own ADSR, amount and velocity control.
+- Velocity to volume and to sample start, with Linear, Soft and Hard curves and optional inversion.
+- KEEP LENGTH per slot: in REAPER, transpose without changing length using its pitch shifters (élastique, SoundTouch, Rubber Band and others).
+- Sample interpolation, sustain pedal (CC64), slot selection with the arrow keys and a playback line on the waveform.
 - Independent loop points, Continuous and Sustain looping, WAV loop metadata import and adjustable overlap crossfade (XFADE).
 - Per-sample or global low-pass, high-pass, band-pass and notch filtering, pitch bend, gain and pan.
 - Smart key-zone and velocity-layer drag-and-drop import, zone duplication using Alt+Drag, multi-selection editing and undo/redo.
 - MIDI CC learn and adjustable mapping ranges; master volume (CC7) and pan (CC10).
 - 516 host automation parameters, grouped by slot.
 - Missing sample protection, manual and folder-based recovery, and portable kits with copied audio. See [sample management](docs/RELEASE2_SAMPLE_MANAGEMENT.md).
-- Project state and reusable kits; Compact and Classic GUI layouts.
+- Project state and reusable kits.
+- Three layouts: Studio, Compact and Classic. Right-click the plug-in title to choose.
 - Optional REAPER bridge for importing selected Arrange audio items, keeping trim boundaries and optionally rendering altered pitch or playback rate.
-
 - Optional strict graphical zero-crossing snap, sample-level waveform zoom and anti-click fades.
 - 16 choke groups, 16 round-robin groups with four selection modes, and per-slot mute/solo.
 
@@ -44,13 +46,17 @@ The REAPER Lua bridge is written for Windows, macOS and Linux, and has been test
 
 ## Screenshots
 
+![Filter envelope](docs/screenshots/filter-envelope.png)
+
+![Compact layout](docs/screenshots/compact.png)
+
 ![Classic layout](docs/screenshots/classic.png)
 
 ![PITCH MODE menu with REAPER's pitch shifters](docs/screenshots/pitch-mode.png)
 
 ![Velocity layers sharing one key zone](docs/screenshots/velocity-layers.png)
 
-![Loop markers and crossfade control](docs/screenshots/loop-crossfade.png)
+![Loop markers and playback line](docs/screenshots/loop-crossfade.png)
 
 See the [release notes](CHANGELOG.md) for what changed in 5.2.
 
@@ -62,3 +68,7 @@ The original sampler and bridge source is licensed under [0BSD](LICENSE), with n
 
 No sample library is included. Projects and reference-only kits use external audio paths. Portable kits copy audio into a companion folder.
 
+## Thanks
+
+- **Maciej Czub** (maciejczub): the REAPER pitch shifting behind KEEP LENGTH.
+- **axel_ef**: the community Linux build of 5.1.

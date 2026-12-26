@@ -1,10 +1,18 @@
 # Release notes
 
-## Unreleased
+## V5.2.0
 
-- Global PITCH MODE: in REAPER, notes can be transposed with REAPER's own pitch shifters (élastique, SoundTouch, Rubber Band and others), keeping the original sample length. Classic resampling remains the default and is unchanged.
-- PITCH MODE can also follow the REAPER project's default pitch shift mode, including later changes to it.
-- The mode is saved with projects and kits and supports undo/redo. Existing automation parameters are unchanged.
+- New Studio layout (right-click the plug-in title). Compact and Classic remain.
+- Filter envelope with its own ADSR, envelope amount and velocity control.
+- Velocity to sample start, and a Linear / Soft / Hard velocity curve.
+- KEEP LENGTH per slot with a selectable REAPER PITCH MODE (elastique, SoundTouch, Rubber Band and others), so transposed notes keep their length. Contributed by Maciej Czub.
+- Sample interpolation and safer handling of changes made while audio is playing.
+- Sustain pedal (CC64), Up / Down slot selection, playback line, Shift+wheel waveform panning.
+- Studio values shown with units; double-click resets them.
+- New lanes default to a 2 semitone pitch bend range. Existing projects keep their saved range.
+- REAPER bridge scripts renamed to V5, written for Windows, macOS and Linux (tested on Windows and Linux). The "queued" message is switched off.
+
+Known limitation: pitch shifting can spike the CPU on live, armed tracks at very small buffers. Use 128 samples or higher, or a lighter pitch mode.
 
 ## V5.1.0
 

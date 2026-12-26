@@ -1,6 +1,6 @@
-# Building MultiSamplomatic V5 — V5.1.0
+# Building MultiSamplomatic V5 — V5.2.0
 
-This is a CMake/JUCE C++20 VST3 instrument. The CMake configuration is unchanged from the tested V5.1 Alpha 8 source.
+This is a CMake/JUCE C++20 VST3 instrument.
 
 ## Requirements
 
@@ -9,7 +9,7 @@ This is a CMake/JUCE C++20 VST3 instrument. The CMake configuration is unchanged
 - A toolchain supporting C++20, plus the platform development SDK.
 - JUCE **8.0.6**, fetched by CMake from its official repository. No extra VST3 SDK installation is needed with this configuration.
 
-Run the commands below from the extracted project's root (the directory containing `CMakeLists.txt`). Keep the default JUCE version and plugin identity for reproducing V5.1.0.
+Run the commands below from the extracted project's root (the directory containing `CMakeLists.txt`). Keep the default JUCE version and plugin identity for building V5.2.0.
 
 ## Windows x64 — tested platform
 

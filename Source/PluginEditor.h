@@ -18,6 +18,7 @@ public:
     std::function<void(bool)> onMasterValueEdit;
     void valueChanged() override;
     void resetMasterGesture() { masterRecorded = false; wheelUndoGroupActive = false; }
+    void resetToDefault();
     bool syncingMaster = false;
     bool isWheelValueChange() const { return wheelValueChange; }
 private:
@@ -43,10 +44,10 @@ private:
     float dragStartValue = 0.0f;
 };
 
-class MultiSamplomaticWaveformComponent final : public juce::Component
+class MultiSamplomaticWaveformComponent final : public juce::Component, private juce::Timer
 {
 public:
-    explicit MultiSamplomaticWaveformComponent(MultiSamplomaticAudioProcessor& p) : processor(p) {}
+    explicit MultiSamplomaticWaveformComponent(MultiSamplomaticAudioProcessor& p) : processor(p) { startTimerHz(30); }
     void setSelectedSlot(int slot) { selectedSlot = juce::jlimit(0, MultiSamplomaticAudioProcessor::numSlots - 1, slot); updateAutoZoom(); repaint(); }
     void updateAutoZoom();
     void zoomIn();
@@ -80,6 +81,15 @@ private:
     void zoomAt(float anchorPercent, float factor);
     double xToPercent(float x) const;
     void setTrimFromMouse(float x);
+    void timerCallback() override; // moves the playback line
+    float playheadX = -1.0f;
+    // The wave itself is only rebuilt when the sample, zoom or size changes, so that
+    // moving the playback line stays cheap even with very long samples.
+    std::vector<juce::RectangleList<float>> waveBars;
+    std::weak_ptr<const MultiSamplomaticAudioProcessor::SampleData> waveSample;
+    juce::Rectangle<float> waveArea;
+    double waveStart = -1.0, waveWidth = -1.0;
+    float wavePixelScale = 0.0f;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MultiSamplomaticWaveformComponent)
 };
 
@@ -88,9 +98,24 @@ private:
 class MultiSamplomaticADSRComponent final : public juce::Component
 {
 public:
-    explicit MultiSamplomaticADSRComponent(MultiSamplomaticAudioProcessor& p) : processor(p) {}
-    void setSelectedSlot(int slot) { selectedSlot = juce::jlimit(0, MultiSamplomaticAudioProcessor::numSlots - 1, slot); repaint(); }
+    explicit MultiSamplomaticADSRComponent(MultiSamplomaticAudioProcessor& p);
+    void resized() override;
+    void setFilterMode(bool shouldShowFilter);
+    bool isFilterMode() const { return filterMode; }
+    std::function<void()> onModeChanged;
+    // Slot, A, D, S, R, then which of those four moved (bits 1, 2, 4, 8).
+    std::function<void(int, float, float, float, float, int)> onFilterEnvelopeChanged;
+    void setSelectedSlot(int slot)
+    {
+        const int next = juce::jlimit(0, MultiSamplomaticAudioProcessor::numSlots - 1, slot);
+        if (next != selectedSlot) { zoom = 1.0f; manualNoteOff = -1.0f; }
+        selectedSlot = next;
+        repaint();
+    }
+    void refreshIfChanged();
     void paint(juce::Graphics&) override;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseDoubleClick(const juce::MouseEvent&) override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
@@ -99,8 +124,22 @@ public:
 private:
     MultiSamplomaticAudioProcessor& processor;
     int selectedSlot = 0;
+    bool filterMode = false;
+    juce::TextButton volumeButton { "VOLUME" }, filterButton { "FILTER" };
+    struct Times { std::atomic<float>& attack; std::atomic<float>& decay; std::atomic<float>& sustain; std::atomic<float>& release; };
+    Times shownEnvelope() const;
     bool editRecorded = false;
-    int dragPoint = 0; // 1 attack, 2 decay/sustain, 3 release
+    int dragPoint = 0; // 1 attack, 2 decay/sustain, 3 release, 4 note-off
+    float zoom = 1.0f, manualNoteOff = -1.0f;
+    double dragSpan = 0.0;
+    juce::Point<float> lastDrag;
+    float dragAttack = 0.0f, dragDecay = 0.0f, dragSustain = 0.0f, dragRelease = 0.0f, dragNoteOff = 0.0f;
+    std::array<double, 21> lastDrawn {};
+    double playbackSpeed() const;
+    double sampleSeconds() const;
+    double visibleSeconds() const;
+    float noteOffSeconds() const;
+    std::array<juce::Point<float>, 4> handlePoints() const;
     juce::Rectangle<float> graphArea() const;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MultiSamplomaticADSRComponent)
 };
@@ -116,6 +155,19 @@ private:
     juce::Component layoutContent;
     float fitScale = 1.0f;
     bool compactLayout = true;
+    // Studio layout: compact slot list on the left, tabbed editor on the right.
+    bool studioLayout = false;
+    bool studioMappingExpanded = false;
+    int studioTab = 1; // 0 sample, 1 envelope, 2 filter
+    juce::TextButton studioSampleTab { "SAMPLE" }, studioEnvelopeTab { "ENVELOPE" }, studioFilterTab { "FILTER" };
+    // A/D/S/R boxes used in place of the volume ones while the filter envelope is shown.
+    std::array<MultiSamplomaticFineSlider, 4> studioFilterAdsr;
+    juce::Label studioCutoffLabel, studioResonanceLabel;
+    int rowHeight() const { return studioLayout ? 34 : 37; }
+    void layoutStudio();
+    void restoreStandardLayout();
+    void updateRowVisibility();
+    void setStudioTab(int tab);
     bool layoutReady = false;
     juce::Point<int> initialLayoutSize;
     juce::Point<int> lastAvailableEditorSize;
@@ -163,6 +215,11 @@ private:
     juce::Label volumeVelocityLabel;
     MultiSamplomaticFineSlider volumeVelocitySlider;
     juce::ToggleButton invertVolumeVelocityToggle { "INVERT VELOCITY" };
+    juce::Label startVelocityLabel, velocityCurveLabel;
+    MultiSamplomaticFineSlider startVelocitySlider;
+    juce::ComboBox velocityCurveBox;
+    juce::Label filterEnvAmountLabel, filterEnvVelocityLabel;
+    MultiSamplomaticFineSlider filterEnvAmountSlider, filterEnvVelocitySlider;
     // Declaration order ensures the viewport and row controls are destroyed
     // before their non-owning content component.
     juce::Component rowsContent;
@@ -222,6 +279,7 @@ private:
     void updateMappingLayout();
     bool displayedMappingOpen = false;
     int displayedMappingHeight = 240;
+    juce::Label headerSelect, headerSample; // separate, so each sits over its own column
     juce::Label title, subtitle, headers, selectedSlotLabel, adsrLabel, filterLabel, bendLabel, polyphonyLabel, keyZoneLabel, lowKeyLabel, highKeyLabel;
     juce::TextButton selectAllButton { "SELECT ALL" }, invertSelectionButton { "INVERT" }, clearSelectionButton { "CLEAR SELECTION" }, deleteSlotsButton { "DELETE SLOT(S)" };
     void deleteSelectedSlots();
@@ -278,6 +336,7 @@ private:
     juce::Label lowVelocityLabel, highVelocityLabel;
     MultiSamplomaticFineSlider polyphonySlider;
     juce::ComboBox filterModeBox, filterTypeBox;
+    juce::ToggleButton keepLengthToggle { "KEEP LENGTH" };
     juce::Label pitchModeLabel;
     juce::TextButton pitchModeButton;
     juce::Label masterVolumeLabel, masterPanLabel;

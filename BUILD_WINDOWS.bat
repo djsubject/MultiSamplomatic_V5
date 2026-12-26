@@ -1,11 +1,11 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Build MultiSamplomatic V5 - 5.1.0
+title Build MultiSamplomatic V5 - 5.2.0
 
 echo.
 echo ============================================
-echo   MultiSamplomatic V5 - 5.1.0 VST3
+echo   MultiSamplomatic V5 - 5.2.0 VST3
 echo ============================================
 echo.
 echo This builds the 64-bit Windows VST3 bundle.

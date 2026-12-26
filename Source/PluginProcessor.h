@@ -36,6 +36,7 @@ public:
     {
         std::shared_ptr<const SampleData> sample;
         std::atomic<bool> reverse { false };
+        std::atomic<bool> keepLength { false }; // transpose with the PITCH MODE shifter instead of resampling
         std::atomic<bool> oneShot { false };
         std::atomic<bool> muted { false }, soloed { false };
         std::atomic<int> chokeGroup { 0 };
@@ -47,10 +48,12 @@ public:
         std::atomic<int> lowVelocity { 1 }, highVelocity { 127 };
         std::atomic<float> volumeVelocitySensitivity { 1.0f };
         std::atomic<bool> invertVolumeVelocity { false };
+        std::atomic<float> startVelocity { 0.0f }; // 0..1 of START-END that velocity can skip
+        std::atomic<int> velocityCurve { 0 }; // 0 linear, 1 soft, 2 hard
         std::atomic<float> gain { 1.0f };
         std::atomic<float> pan { 0.0f };
         std::atomic<float> pitch { 0.0f }; // semitones
-        std::atomic<float> bendRange { 24.0f }; // per-slot MIDI pitch bend range, semitones in either direction
+        std::atomic<float> bendRange { 2.0f }; // per-slot MIDI pitch bend range, semitones in either direction
         std::atomic<int> output { 0 };
         std::atomic<int> midiNote { 60 }; // root key (legacy single-note mapping)
         std::atomic<int> lowKey { 60 };
@@ -67,6 +70,10 @@ public:
         std::atomic<float> filterCutoff { 12000.0f };
         std::atomic<float> filterResonance { 0.707f };
         std::atomic<int> filterType { 0 }; // 0 low-pass, 1 high-pass, 2 band-pass, 3 notch
+        // Filter envelope: moves this slot's cutoff by up to filterEnvAmount octaves.
+        std::atomic<float> filterEnvAmount { 0.0f }; // -8..+8, 0 = off
+        std::atomic<float> filterEnvVelocity { 0.0f }; // 0..1, how much velocity scales the amount
+        std::atomic<float> filterAttack { 0.005f }, filterDecay { 0.200f }, filterSustain { 0.0f }, filterRelease { 0.200f };
         std::atomic<int> polyphony { 64 }; // maximum simultaneous voices for this sample slot
     };
 
@@ -147,6 +154,10 @@ public:
     std::atomic<int> lastMidiTriggeredSlot { -1 };
     std::atomic<unsigned int> midiTriggerSerial { 0 };
     std::array<std::atomic<bool>, numSlots> activeSlotVoices {};
+    // Waveform playback line: the editor picks the slot, the audio thread reports how
+    // far through the sample (0..1) that slot's newest voice is, or -1 when silent.
+    std::atomic<int> playheadSlot { -1 };
+    std::atomic<float> playheadPosition { -1.0f };
     // Number of visible lanes, including one spare empty lane (max 128).
     std::atomic<int> laneCount { 1 };
     std::atomic<bool> mappingOpen { false };
@@ -185,9 +196,12 @@ private:
     std::array<juce::AudioProcessorParameter*, numSlots> slotFrequencyParameters {}, slotQParameters {};
     struct Voice
     {
+        // The audio this note started with, so a replaced sample can fade out.
+        std::shared_ptr<const SampleData> sample;
         bool active = false;
         int slot = -1;
         double position = 0.0;
+        bool hasLooped = false; // interpolation may then wrap across both loop edges
         double increment = 1.0;
         double baseIncrement = 1.0;
         int midiChannel = 1;
@@ -198,14 +212,19 @@ private:
         int cachedFilterType = -1;
         int filterTick = 0;
         float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+        float appliedCutoff = -1.0f; // cutoff after the filter envelope
+        float filterEnvelope = 0.0f, filterReleaseStep = 0.0f;
+        int filterStage = 1; // 1 attack, 2 decay, 3 sustain, 4 release
         float z1L = 0.0f, z2L = 0.0f, z1R = 0.0f, z2R = 0.0f;
         int age = 0;
         float smoothedGain = 1.0f, smoothedPan = 0.0f;
         float velocity = 1.0f;
+        float minimumAttack = 0.0f; // click protection when starting mid-waveform
         float envelope = 0.0f;
         float releaseStep = 0.0f;
         int terminationRemaining = 0, terminationTotal = 0;
         int stage = 0; // 0 off, 1 attack, 2 decay, 3 sustain, 4 release
+        bool heldByPedal = false; // key is up, waiting for the sustain pedal
         // Length-preserving playback: position runs at the original speed and pitchRatio
         // is applied by this voice's entry in pitchShifters.
         bool keepsLength = false;
@@ -236,7 +255,7 @@ private:
     {
         std::shared_ptr<const SampleData> sample;
         bool assigned = false, reverse = false, filterEnabled = false, oneShot = false, loop = false;
-        bool muted = false, soloed = false;
+        bool muted = false, soloed = false, keepLength = false;
         int chokeGroup = 0;
         int rrGroup = 0;
         bool sustainLoop = false;
@@ -245,10 +264,14 @@ private:
         int lowVelocity = 1, highVelocity = 127;
         float volumeVelocitySensitivity = 1.0f;
         bool invertVolumeVelocity = false;
+        float startVelocity = 0.0f;
+        int velocityCurve = 0;
         float gain = 1.0f, pan = 0.0f, pitch = 0.0f, bendRange = 24.0f;
         int output = 0, midiNote = 60, lowKey = 60, highKey = 60, filterType = 0, polyphony = 64;
         float start = 0.0f, end = 1.0f, attack = 0.005f, decay = 0.080f, sustain = 0.85f, release = 0.120f;
         float filterCutoff = 12000.0f, filterResonance = 0.707f;
+        float filterEnvAmount = 0.0f, filterEnvVelocity = 0.0f;
+        float filterAttack = 0.005f, filterDecay = 0.200f, filterSustain = 0.0f, filterRelease = 0.200f;
         int cutoffCC = -1, resonanceCC = -1;
         int cutoffRange = 10100, resonanceRange = 10100;
     };
@@ -273,6 +296,10 @@ private:
     static constexpr size_t maxUndoRetainedAudioBytes = 256u * 1024u * 1024u;
     std::array<Slot, numSlots> slots;
     std::array<Voice, 64> voices;
+    // Every change of a slot's audio goes through publishSample. Removed audio is
+    // parked here and only ever freed away from the audio thread.
+    void publishSample(int slot, std::shared_ptr<const SampleData> next);
+    std::vector<std::shared_ptr<const SampleData>> retiredSamples;
     using PitchShifters = std::array<PitchShifter, 64>; // one per voice
     std::unique_ptr<PitchShifters> pitchShifters; // null while playing classic; swapped under the callback lock
     std::atomic<int> pitchMode { classicPitchMode };
@@ -305,5 +332,8 @@ private:
     void triggerMappedNote(int note, int velocity, int channel, bool keyboardVoice);
     void startVoice(int slot, float velocity, int midiChannel = 1, int triggeredNote = -1, bool keyboardVoice = false, bool auditionVoice = false);
     void releaseVoicesForNote(int note, int midiChannel, bool keyboardVoice = false);
+    void releaseVoice(Voice& voice);
+    void releasePedalVoices(int midiChannel);
+    std::array<bool, 16> sustainPedalDown {}; // CC64 per channel; audio thread only
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MultiSamplomaticAudioProcessor)
 };

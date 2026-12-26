@@ -109,6 +109,55 @@ private:
     const bool q;
 };
 
+// Soft reaches full response with lighter playing; Hard needs heavier playing.
+inline float shapeVelocity(float v, int curve)
+{
+    v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+    return curve == 1 ? std::sqrt(v) : curve == 2 ? v * v : v;
+}
+
+// How far into START-END a note begins, as a fraction. Velocity is measured
+// across the slot's own LOW VEL to HIGH VEL, so every layer gets the full range.
+inline float startOffsetFraction(int velocity, int low, int high, float amount, int curve, bool invert)
+{
+    const float position = high > low ? (float)(velocity - low) / (float)(high - low)
+                                      : (float)(velocity - 1) / 126.0f;
+    const float response = shapeVelocity(position, curve);
+    return amount * (invert ? response : 1.0f - response);
+}
+
+// 4-point, 3rd-order Hermite (Catmull-Rom). t = 0 returns y1 exactly, so
+// playback at the sample's own pitch and rate is unchanged.
+inline float hermite(float y0, float y1, float y2, float y3, float t)
+{
+    const float c1 = 0.5f * (y2 - y0);
+    const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return ((c3 * t + c2) * t + c1) * t + y1;
+}
+
+}
+
+void MultiSamplomaticAudioProcessor::publishSample(int index, std::shared_ptr<const SampleData> next)
+{
+    // Declared before the lock, so audio is freed after the lock is released.
+    std::vector<std::shared_ptr<const SampleData>> unused;
+    const juce::ScopedLock lock(getCallbackLock());
+    auto& slot = slots[(size_t)index];
+    const auto previous = std::atomic_load(&slot.sample);
+    if (previous != nullptr && previous != next
+        && std::find(retiredSamples.begin(), retiredSamples.end(), previous) == retiredSamples.end())
+        retiredSamples.push_back(previous);
+    std::atomic_store(&slot.sample, std::move(next));
+    for (auto it = retiredSamples.begin(); it != retiredSamples.end();)
+    {
+        if (it->use_count() == 1) // no slot, voice or undo step still needs it
+        {
+            unused.push_back(std::move(*it));
+            it = retiredSamples.erase(it);
+        }
+        else ++it;
+    }
 }
 
 void MultiSamplomaticAudioProcessor::editMasterFromUI(int target, float value)
@@ -217,6 +266,7 @@ MultiSamplomaticAudioProcessor::UndoSnapshot MultiSamplomaticAudioProcessor::mak
         dest.sample = std::atomic_load(&source.sample);
         dest.assigned = slotWasAssigned[(size_t)i].load();
         dest.oneShot = source.oneShot.load();
+        dest.keepLength = source.keepLength.load();
         dest.muted = source.muted.load(); dest.soloed = source.soloed.load();
         dest.chokeGroup = source.chokeGroup.load();
         dest.rrGroup = source.rrGroup.load();
@@ -230,6 +280,7 @@ MultiSamplomaticAudioProcessor::UndoSnapshot MultiSamplomaticAudioProcessor::mak
         dest.midiNote = source.midiNote.load(); dest.lowKey = source.lowKey.load(); dest.highKey = source.highKey.load();
         dest.volumeVelocitySensitivity = source.volumeVelocitySensitivity.load();
         dest.invertVolumeVelocity = source.invertVolumeVelocity.load();
+        dest.startVelocity = source.startVelocity.load(); dest.velocityCurve = source.velocityCurve.load();
         dest.start = source.start.load(); dest.end = source.end.load(); dest.attack = source.attack.load();
         dest.decay = source.decay.load(); dest.sustain = source.sustain.load(); dest.release = source.release.load();
         dest.cutoffRange = source.cutoffRange.load(); dest.resonanceRange = source.resonanceRange.load();
@@ -237,6 +288,9 @@ MultiSamplomaticAudioProcessor::UndoSnapshot MultiSamplomaticAudioProcessor::mak
         dest.filterEnabled = source.filterEnabled.load(); dest.filterCutoff = source.filterCutoff.load();
         dest.filterResonance = source.filterResonance.load(); dest.filterType = source.filterType.load();
         dest.polyphony = source.polyphony.load();
+        dest.filterEnvAmount = source.filterEnvAmount.load(); dest.filterEnvVelocity = source.filterEnvVelocity.load();
+        dest.filterAttack = source.filterAttack.load(); dest.filterDecay = source.filterDecay.load();
+        dest.filterSustain = source.filterSustain.load(); dest.filterRelease = source.filterRelease.load();
     }
     return state;
 }
@@ -257,8 +311,6 @@ void MultiSamplomaticAudioProcessor::restoreUndoSnapshot(const UndoSnapshot& sta
     {
         if (std::atomic_load(&slots[(size_t)i].sample) != state.slots[(size_t)i].sample)
         {
-            for (auto& voice : voices)
-                if (voice.slot == i) voice.active = false;
             activeSlotVoices[(size_t)i].store(false);
             if (pendingAuditionSlot.load() == i) pendingAuditionSlot.store(-1);
             if (heldAuditionSlot.load() == i) heldAuditionSlot.store(-1);
@@ -269,9 +321,10 @@ void MultiSamplomaticAudioProcessor::restoreUndoSnapshot(const UndoSnapshot& sta
     {
         auto& dest = slots[(size_t)i];
         const auto& source = state.slots[(size_t)i];
-        std::atomic_store(&dest.sample, source.sample);
+        publishSample(i, source.sample);
         slotWasAssigned[(size_t)i].store(source.assigned);
         dest.oneShot.store(source.oneShot);
+        dest.keepLength.store(source.keepLength);
         dest.muted.store(source.muted); dest.soloed.store(source.soloed);
         dest.chokeGroup.store(source.chokeGroup);
         dest.rrGroup.store(source.rrGroup);
@@ -285,6 +338,7 @@ void MultiSamplomaticAudioProcessor::restoreUndoSnapshot(const UndoSnapshot& sta
         dest.midiNote.store(source.midiNote); dest.lowKey.store(source.lowKey); dest.highKey.store(source.highKey);
         dest.volumeVelocitySensitivity.store(source.volumeVelocitySensitivity);
         dest.invertVolumeVelocity.store(source.invertVolumeVelocity);
+        dest.startVelocity.store(source.startVelocity); dest.velocityCurve.store(source.velocityCurve);
         dest.start.store(source.start); dest.end.store(source.end); dest.attack.store(source.attack);
         dest.decay.store(source.decay); dest.sustain.store(source.sustain); dest.release.store(source.release);
         dest.cutoffRange.store(source.cutoffRange); dest.resonanceRange.store(source.resonanceRange);
@@ -292,6 +346,9 @@ void MultiSamplomaticAudioProcessor::restoreUndoSnapshot(const UndoSnapshot& sta
         dest.filterEnabled.store(source.filterEnabled); dest.filterCutoff.store(source.filterCutoff);
         dest.filterResonance.store(source.filterResonance); dest.filterType.store(source.filterType);
         dest.polyphony.store(source.polyphony);
+        dest.filterEnvAmount.store(source.filterEnvAmount); dest.filterEnvVelocity.store(source.filterEnvVelocity);
+        dest.filterAttack.store(source.filterAttack); dest.filterDecay.store(source.filterDecay);
+        dest.filterSustain.store(source.filterSustain); dest.filterRelease.store(source.filterRelease);
     }
     laneCount.store(state.laneCount);
     globalCutoffRange.store(state.globalCutoffRange); globalResonanceRange.store(state.globalResonanceRange);
@@ -457,6 +514,8 @@ void MultiSamplomaticAudioProcessor::prepareToPlay(double sampleRate, int)
     smoothedMasterGain = masterVolume.load() * masterVolume.load();
     smoothedMasterPan = masterPan.load();
     for (auto& v : voices) v = {};
+    playheadPosition.store(-1.0f);
+    sustainPedalDown.fill(false);
     for (auto& key : heldMidiKeys) key.store(0);
     heldKeyboardNote.store(-1);
     lastKeyboardRequest = 0;
@@ -548,7 +607,7 @@ bool MultiSamplomaticAudioProcessor::loadSample(int index, const juce::File& fil
         return false;
     data->sourceRate = reader->sampleRate;
     data->path = file.getFullPathName();
-    std::atomic_store(&slots[(size_t)index].sample, std::shared_ptr<const SampleData>(data));
+    publishSample(index, data);
     slotWasAssigned[(size_t)index].store(true);
     // Always expose one empty lane after the highest loaded slot.
     laneCount.store(juce::jmax(laneCount.load(), juce::jmin(numSlots, index + 2)));
@@ -574,7 +633,7 @@ bool MultiSamplomaticAudioProcessor::locateMissingSamples(const juce::String& or
     if (recordUndo) recordUndoState();
     for (int i = 0; i < numSlots; ++i)
         if (targets[(size_t)i])
-            std::atomic_store(&slots[(size_t)i].sample, std::shared_ptr<const SampleData>(data));
+            publishSample(i, data);
     notifyStateChanged();
     return true;
 }
@@ -642,7 +701,11 @@ bool MultiSamplomaticAudioProcessor::importSampleWithTrim(int index, const juce:
     slots[(size_t)index].start.store(start);
     slots[(size_t)index].end.store(end);
     applyEmbeddedWaveLoop(index, file);
-    if (!wasPreviouslyAssigned) assignNextAvailableKey(index);
+    if (!wasPreviouslyAssigned)
+    {
+        slots[(size_t)index].bendRange.store(2.0f); // a new lane starts at 2 semitones
+        assignNextAvailableKey(index);
+    }
     notifyStateChanged();
     return true;
 }
@@ -663,12 +726,13 @@ void MultiSamplomaticAudioProcessor::clearSample(int index)
         return;
 
     auto& slot = slots[(size_t)index];
-    std::atomic_store(&slot.sample, std::shared_ptr<const SampleData>{});
+    publishSample(index, {});
 
     // Clearing removes the audio and resets sample-specific sound controls.
     // Instrument mapping, output, polyphony and bend range stay with the lane.
     slot.reverse.store(false);
     slot.oneShot.store(false);
+    slot.keepLength.store(false);
     slot.muted.store(false); slot.soloed.store(false);
     slot.chokeGroup.store(0);
     slot.rrGroup.store(0);
@@ -684,6 +748,8 @@ void MultiSamplomaticAudioProcessor::clearSample(int index)
     slot.end.store(1.0f);
     slot.volumeVelocitySensitivity.store(1.0f);
     slot.invertVolumeVelocity.store(false);
+    slot.startVelocity.store(0.0f);
+    slot.velocityCurve.store(0);
     slot.attack.store(0.005f);
     slot.decay.store(0.080f);
     slot.sustain.store(0.85f);
@@ -692,6 +758,12 @@ void MultiSamplomaticAudioProcessor::clearSample(int index)
     slot.filterCutoff.store(12000.0f);
     slot.filterResonance.store(0.707f);
     slot.filterType.store(0);
+    slot.filterEnvAmount.store(0.0f);
+    slot.filterEnvVelocity.store(0.0f);
+    slot.filterAttack.store(0.005f);
+    slot.filterDecay.store(0.200f);
+    slot.filterSustain.store(0.0f);
+    slot.filterRelease.store(0.200f);
 }
 
 juce::String MultiSamplomaticAudioProcessor::getSampleName(int i) const
@@ -739,7 +811,7 @@ std::array<bool, MultiSamplomaticAudioProcessor::numSlots> MultiSamplomaticAudio
     bool anySolo = false;
     for (int i = 0; i < numSlots; ++i)
     {
-        solo[i] = slots[i].soloed.load() && std::atomic_load(&slots[i].sample) != nullptr;
+        solo[i] = slots[i].soloed.load() && slots[i].sample != nullptr;
         anySolo = anySolo || solo[i];
     }
     for (int i = 0; i < numSlots; ++i)
@@ -758,7 +830,7 @@ void MultiSamplomaticAudioProcessor::triggerMappedNote(int note, int velocity, i
         const auto& s = slots[(size_t)i];
         if (!audible[i] || note < s.lowKey.load() || note > s.highKey.load()
             || velocity < s.lowVelocity.load() || velocity > s.highVelocity.load()) continue;
-        const auto sample = std::atomic_load(&s.sample);
+        const auto& sample = s.sample;
         if (sample == nullptr || sample->audio.getNumSamples() == 0) continue;
         eligible[(size_t)i] = true;
         rrGroups[(size_t)i] = juce::jlimit(0, 16, s.rrGroup.load());
@@ -837,7 +909,7 @@ void MultiSamplomaticAudioProcessor::triggerMappedNote(int note, int velocity, i
 
 void MultiSamplomaticAudioProcessor::startVoice(int slotIndex, float velocity, int midiChannel, int triggeredNote, bool keyboardVoice, bool auditionVoice)
 {
-    auto sample = std::atomic_load(&slots[(size_t)slotIndex].sample);
+    const auto& sample = slots[(size_t)slotIndex].sample;
     if (sample == nullptr || sample->audio.getNumSamples() == 0) return;
 
     const auto& slot = slots[(size_t)slotIndex];
@@ -894,11 +966,12 @@ void MultiSamplomaticAudioProcessor::startVoice(int slotIndex, float velocity, i
     const auto first = (double) sample->audio.getNumSamples() * start;
     const auto last = (double) sample->audio.getNumSamples() * end;
     *chosen = {};
+    chosen->sample = sample;
     chosen->active = true;
     chosen->smoothedGain = slot.gain.load();
     chosen->smoothedPan = slot.pan.load();
     chosen->slot = slotIndex;
-    chosen->position = reverse ? last - 1.0 : first;
+    chosen->position = std::floor(reverse ? last - 1.0 : first);
     if (slot.loop.load() && !slot.oneShot.load())
     {
         const int total = sample->audio.getNumSamples();
@@ -909,8 +982,31 @@ void MultiSamplomaticAudioProcessor::startVoice(int slotIndex, float velocity, i
     const int rootKey = juce::jlimit(0, 127, slot.midiNote.load());
     const int noteOffset = triggeredNote >= 0 ? triggeredNote - rootKey : 0;
     chosen->baseIncrement = (sample->sourceRate / currentSampleRate) * std::pow(2.0, ((double)slot.pitch.load() + noteOffset) / 12.0);
-    chosen->keepsLength = pitchShifters != nullptr;
+    chosen->keepsLength = pitchShifters != nullptr && slot.keepLength.load();
     chosen->sourceStep = sample->sourceRate / currentSampleRate;
+    // Velocity to sample start. The Play button always starts at START.
+    const float amount = slot.startVelocity.load();
+    if (amount > 0.0f && !auditionVoice)
+    {
+        const int total = sample->audio.getNumSamples();
+        const int firstSample = juce::jlimit(0, total - 1, (int)(total * start));
+        const int lastSample = juce::jlimit(firstSample + 1, total, (int)(total * end));
+        const float fraction = startOffsetFraction(juce::roundToInt(velocity * 127.0f),
+            slot.lowVelocity.load(), slot.highVelocity.load(), amount,
+            slot.velocityCurve.load(), slot.invertVolumeVelocity.load());
+        // Always leave at least 5 ms to play.
+        int limit = lastSample - firstSample - juce::jmax(2, (int)(sample->sourceRate * 0.005));
+        if (slot.loop.load() && !slot.oneShot.load())
+        {
+            // Never begin beyond the loop, which would wrap immediately.
+            const int loopFirst = juce::jlimit(firstSample, lastSample - 1, (int)(total * slot.loopStart.load()));
+            const int loopLast = juce::jlimit(loopFirst + 1, lastSample, (int)(total * slot.loopEnd.load()));
+            limit = juce::jmin(limit, reverse ? lastSample - 1 - loopFirst : loopLast - 1 - firstSample);
+        }
+        const int offset = juce::jlimit(0, juce::jmax(0, limit), (int)(fraction * (float)(lastSample - firstSample)));
+        chosen->position += reverse ? -(double)offset : (double)offset;
+        if (offset > 0) chosen->minimumAttack = 0.003f;
+    }
     chosen->midiChannel = juce::jlimit(1, 16, midiChannel);
     chosen->triggeredNote = triggeredNote;
     chosen->keyboardVoice = keyboardVoice;
@@ -934,10 +1030,28 @@ void MultiSamplomaticAudioProcessor::releaseVoicesForNote(int note, int midiChan
         if (v.active && v.slot >= 0 && !v.auditionVoice && v.triggeredNote == note && v.midiChannel == midiChannel && v.keyboardVoice == keyboardVoice && v.stage != 4 && v.terminationRemaining == 0
             && !slots[(size_t)v.slot].oneShot.load())
         {
-            const float seconds = juce::jmax(0.003f, slots[(size_t)v.slot].release.load());
-            v.releaseStep = v.envelope / (seconds * (float)currentSampleRate);
-            v.stage = 4;
+            // Mouse keyboard and audition notes are not held by the pedal.
+            if (!keyboardVoice && midiChannel >= 1 && midiChannel <= 16 && sustainPedalDown[(size_t)(midiChannel - 1)])
+                v.heldByPedal = true;
+            else
+                releaseVoice(v);
         }
+}
+
+void MultiSamplomaticAudioProcessor::releaseVoice(Voice& v)
+{
+    const float seconds = juce::jmax(0.003f, slots[(size_t)v.slot].release.load());
+    v.releaseStep = v.envelope / (seconds * (float)currentSampleRate);
+    v.stage = 4;
+    v.heldByPedal = false;
+}
+
+void MultiSamplomaticAudioProcessor::releasePedalVoices(int midiChannel)
+{
+    for (auto& v : voices)
+        if (v.active && v.slot >= 0 && v.heldByPedal && v.midiChannel == midiChannel
+            && v.stage != 4 && v.terminationRemaining == 0)
+            releaseVoice(v);
 }
 
 void MultiSamplomaticAudioProcessor::setIHostApplication(Steinberg::FUnknown* host)
@@ -1112,7 +1226,11 @@ void MultiSamplomaticAudioProcessor::readPitchShiftedFrame(Voice& voice, const S
 void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    // Already held by the plug-in wrapper; taken here so slot audio is safe to read.
+    const juce::ScopedLock lock(getCallbackLock());
     buffer.clear();
+    for (auto& v : voices)
+        if (!v.active) v.sample.reset(); // never the last reference, so never frees
     const auto audible = audibleSlots();
     for (auto& v : voices)
         if (v.active && !v.auditionVoice && v.slot >= 0 && !audible[(size_t)v.slot] && v.terminationRemaining == 0)
@@ -1153,7 +1271,7 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
 
     // Apply the current range to held notes as soon as the user changes it.
     for (auto& v : voices)
-        if (v.active && v.slot >= 0)
+        if (v.active && v.slot >= 0 && v.sample == slots[(size_t)v.slot].sample)
         {
             const int wheel = pitchWheelValues[(size_t)(v.midiChannel - 1)].load();
             const double slotBendRange = (double)juce::jlimit(0.0f, 24.0f, slots[(size_t)v.slot].bendRange.load());
@@ -1184,7 +1302,7 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
                 const int wheel = message.getPitchWheelValue();
                 if (channel >= 1 && channel <= 16) pitchWheelValues[(size_t)(channel - 1)].store(wheel);
                 for (auto& v : voices)
-                    if (v.active && v.midiChannel == channel && v.slot >= 0)
+                    if (v.active && v.midiChannel == channel && v.slot >= 0 && v.sample == slots[(size_t)v.slot].sample)
                     {
                         const double slotBendRange = (double)juce::jlimit(0.0f, 24.0f, slots[(size_t)v.slot].bendRange.load());
                         const double bend = ((double)wheel - 8192.0) / 8192.0 * slotBendRange;
@@ -1201,13 +1319,30 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
                 for (auto& key : heldMidiKeys) key.store(0);
                 keyboardRequest.store(0); lastKeyboardRequest = 0; heldKeyboardNote.store(-1);
                 cancelAudition = true;
+                sustainPedalDown.fill(false);
                 pendingAuditionSlot.store(-1); heldAuditionSlot.store(-1);
                 for (auto& v : voices) if (v.active) { v.stage = 4; v.releaseStep = v.envelope / (0.01f * (float)currentSampleRate); }
+            }
+            else if (message.isController() && message.getControllerNumber() == 121)
+            {
+                const int channel = message.getChannel();
+                if (channel >= 1 && channel <= 16)
+                {
+                    sustainPedalDown[(size_t)(channel - 1)] = false;
+                    releasePedalVoices(channel);
+                }
             }
             else if (message.isController() && message.getControllerNumber() < 120)
             {
                 const int cc = message.getControllerNumber();
                 const float t = message.getControllerValue() / 127.0f;
+                const int pedalChannel = message.getChannel();
+                if (cc == 64 && pedalChannel >= 1 && pedalChannel <= 16)
+                {
+                    const bool down = message.getControllerValue() >= 64;
+                    sustainPedalDown[(size_t)(pedalChannel - 1)] = down;
+                    if (!down) releasePedalVoices(pedalChannel);
+                }
                 if (cc != 7 && cc != 10) { lastFilterCC.store(cc); filterCCSerial.fetch_add(1); }
                 ccValues[(size_t)cc].store(message.getControllerValue());
                 bool changed = false;
@@ -1239,7 +1374,7 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
         // Start the individual preview after same-frame mapped note events.
         if (n == 0 && !cancelAudition && auditionSlot >= 0 && auditionSlot < numSlots)
         {
-            const auto sample = std::atomic_load(&slots[(size_t)auditionSlot].sample);
+            const auto& sample = slots[(size_t)auditionSlot].sample;
             const int group = slots[(size_t)auditionSlot].chokeGroup.load();
             if (sample != nullptr && sample->audio.getNumSamples() > 0 && group > 0 && group <= 16)
                 chokeVoices(1u << group);
@@ -1258,9 +1393,13 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
         {
             if (!voice.active || voice.slot < 0) continue;
             const int si = voice.slot;
-            auto sample = std::atomic_load(&slots[(size_t)si].sample);
+            const auto* sample = voice.sample.get();
             if (sample == nullptr || sample->audio.getNumSamples() == 0) { voice.active = false; continue; }
             auto& slot = slots[(size_t)si];
+            // Audio replaced or cleared while sounding: fade the old audio out.
+            if (slot.sample.get() != sample && voice.terminationRemaining == 0)
+                voice.terminationRemaining = voice.terminationTotal =
+                    juce::jmax(2, (int)std::ceil(0.003 * currentSampleRate));
             const int out = juce::jlimit(0, numOutputs - 1, slot.output.load());
             auto output = getBusBuffer(buffer, false, out);
             const int total = sample->audio.getNumSamples();
@@ -1284,6 +1423,7 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
                 const double skip = crossfading ? fade : 0.0;
                 phase = skip + std::fmod(phase - length, length - skip);
                 voice.position = reversePlayback ? loopLast - 1.0 - phase : loopFirst + phase;
+                voice.hasLooped = true;
             }
             const int pos = looping && phase >= 0.0 ? juce::jlimit(loopFirst, loopLast - 1, (int)voice.position) : (int)voice.position;
             // Forward voices stop at END; reverse voices stop below START.
@@ -1295,7 +1435,7 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
                 continue;
             }
 
-            const float attack = juce::jmax(0.001f, slot.attack.load());
+            const float attack = juce::jmax(0.001f, voice.minimumAttack, slot.attack.load());
             const float decay = juce::jmax(0.001f, slot.decay.load());
             switch (voice.stage)
             {
@@ -1317,15 +1457,33 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
             voice.smoothedGain += masterSmooth * (slot.gain.load() - voice.smoothedGain);
             voice.smoothedPan += masterSmooth * (slot.pan.load() - voice.smoothedPan);
             const float sensitivity = slot.volumeVelocitySensitivity.load();
+            const float shaped = shapeVelocity(voice.velocity, slot.velocityCurve.load());
             const float response = slot.invertVolumeVelocity.load()
-                ? juce::jlimit(0.0f, 1.0f, 128.0f / 127.0f - voice.velocity) : voice.velocity;
+                ? juce::jlimit(0.0f, 1.0f, 128.0f / 127.0f - shaped) : shaped;
             const float velocityGain = sensitivity == 1.0f ? response : 1.0f - sensitivity * (1.0f - response);
             const float gain = voice.smoothedGain * velocityGain * voice.envelope;
             const float pan = juce::jlimit(-1.0f, 1.0f, voice.smoothedPan);
             const float leftGain = gain * (pan > 0.0f ? 1.0f - pan : 1.0f);
             const float rightGain = gain * (pan < 0.0f ? 1.0f + pan : 1.0f);
-            float l = sample->audio.getSample(0, pos);
-            float r = sample->audio.getNumChannels() > 1 ? sample->audio.getSample(1, pos) : l;
+            // Interpolate between source frames. Neighbouring frames never come
+            // from outside START-END, and follow the loop where playback will.
+            const bool inLoop = looping && !crossfading && phase >= 0.0;
+            const bool wrapHigh = inLoop && (!reversePlayback || voice.hasLooped);
+            const bool wrapLow = inLoop && (reversePlayback || voice.hasLooped);
+            const int base = (int)std::floor(voice.position);
+            const float fraction = (float)(voice.position - base);
+            auto frame = [&](int i) {
+                if (wrapHigh && i >= loopLast) i = loopFirst + (i - loopLast) % (loopLast - loopFirst);
+                if (wrapLow && i < loopFirst) i = loopLast - 1 - (loopFirst - 1 - i) % (loopLast - loopFirst);
+                return juce::jlimit(firstSample, lastSampleExclusive - 1, i);
+            };
+            const int i0 = frame(base - 1), i1 = frame(base), i2 = frame(base + 1), i3 = frame(base + 2);
+            auto interpolate = [&](int channel) {
+                const float* data = sample->audio.getReadPointer(channel);
+                return hermite(data[i0], data[i1], data[i2], data[i3], fraction);
+            };
+            float l = interpolate(0);
+            float r = sample->audio.getNumChannels() > 1 ? interpolate(1) : l;
             if (voice.keepsLength)
                 readPitchShiftedFrame(voice, *sample, { firstSample, lastSampleExclusive, loopFirst, loopLast, fade, looping, crossfading, reversePlayback }, l, r);
             else if (crossfading && phase >= 0.0)
@@ -1333,15 +1491,39 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
                 auto read = [&](int channel, double p) {
                     const double index = juce::jlimit((double)loopFirst, (double)(loopLast - 1), reversePlayback ? loopLast - 1.0 - p : loopFirst + p);
                     const int i = (int)index;
-                    const int j = juce::jmin(i + 1, loopLast - 1);
-                    const float t = (float)(index - i);
-                    return sample->audio.getSample(channel, i) * (1.0f - t) + sample->audio.getSample(channel, j) * t;
+                    const float* data = sample->audio.getReadPointer(channel);
+                    auto at = [&](int k) { return data[juce::jlimit(loopFirst, loopLast - 1, k)]; };
+                    return hermite(at(i - 1), at(i), at(i + 1), at(i + 2), (float)(index - i));
                 };
                 const double incoming = phase - (length - fade);
                 const float mix = (float)juce::jlimit(0.0, 1.0, incoming / fade);
                 auto blend = [&](int channel) { return read(channel, phase) * (1.0f - mix) + read(channel, std::max(0.0, incoming)) * mix; };
                 l = blend(0);
                 r = sample->audio.getNumChannels() > 1 ? blend(1) : l;
+            }
+            // Filter envelope. It releases together with the volume envelope.
+            if (voice.stage == 4 && voice.filterStage != 4)
+            {
+                voice.filterStage = 4;
+                voice.filterReleaseStep = voice.filterEnvelope
+                    // Snapping a resonant filter shut any faster than 20 ms clicks.
+                    / (juce::jmax(0.020f, slot.filterRelease.load()) * (float)currentSampleRate);
+            }
+            const float filterSustain = juce::jlimit(0.0f, 1.0f, slot.filterSustain.load());
+            switch (voice.filterStage)
+            {
+                case 1:
+                    voice.filterEnvelope += 1.0f / (juce::jmax(0.001f, slot.filterAttack.load()) * (float)currentSampleRate);
+                    if (voice.filterEnvelope >= 1.0f) { voice.filterEnvelope = 1.0f; voice.filterStage = 2; }
+                    break;
+                case 2:
+                    voice.filterEnvelope -= (1.0f - filterSustain) / (juce::jmax(0.020f, slot.filterDecay.load()) * (float)currentSampleRate); // 20 ms or more, as for release
+                    if (voice.filterEnvelope <= filterSustain) { voice.filterEnvelope = filterSustain; voice.filterStage = 3; }
+                    break;
+                case 4:
+                    voice.filterEnvelope = juce::jmax(0.0f, voice.filterEnvelope - voice.filterReleaseStep);
+                    break;
+                default: voice.filterEnvelope = filterSustain; break;
             }
             const bool useGlobalFilter = globalFilterMode.load();
             const bool filterOn = useGlobalFilter ? globalFilterEnabled.load() : slot.filterEnabled.load();
@@ -1353,17 +1535,31 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
                 const float targetCutoff = juce::jlimit(20.0f, (float)(currentSampleRate * 0.45), requestedCutoff);
                 const float targetQ = juce::jlimit(0.1f, 10.0f, requestedResonance);
                 float cutoff = voice.cachedCutoff, resonance = voice.cachedResonance;
-                if (cutoff < 0.0f || voice.cachedFilterType != filterType) { cutoff = targetCutoff; resonance = targetQ; }
+                bool update = false;
+                if (cutoff < 0.0f || voice.cachedFilterType != filterType) { cutoff = targetCutoff; resonance = targetQ; update = true; }
                 else if (++voice.filterTick >= 16) {
-                    voice.filterTick = 0;
+                    voice.filterTick = 0; update = true;
                     const float a = 1.0f - std::exp(-16.0f / (0.015f * (float)currentSampleRate));
                     cutoff += a * (targetCutoff - cutoff); resonance += a * (targetQ - resonance);
                     if (std::abs(cutoff - targetCutoff) < 0.1f) cutoff = targetCutoff;
                     if (std::abs(resonance - targetQ) < 0.0001f) resonance = targetQ;
                 }
-                if (voice.cachedCutoff != cutoff || voice.cachedResonance != resonance || voice.cachedFilterType != filterType)
+                float applied = voice.appliedCutoff;
+                if (update)
                 {
-                    const double w = juce::MathConstants<double>::twoPi * cutoff / currentSampleRate;
+                    applied = cutoff;
+                    const float envAmount = slot.filterEnvAmount.load();
+                    if (envAmount != 0.0f)
+                    {
+                        const float velocityDepth = slot.filterEnvVelocity.load();
+                        const float velocityScale = 1.0f - velocityDepth * (1.0f - response);
+                        applied = juce::jlimit(20.0f, (float)(currentSampleRate * 0.45),
+                            cutoff * std::exp2(envAmount * velocityScale * voice.filterEnvelope));
+                    }
+                }
+                if (voice.appliedCutoff != applied || voice.cachedResonance != resonance || voice.cachedFilterType != filterType)
+                {
+                    const double w = juce::MathConstants<double>::twoPi * applied / currentSampleRate;
                     const double cs = std::cos(w), sn = std::sin(w);
                     const double alpha = sn / (2.0 * resonance);
                     const double a0 = 1.0 + alpha;
@@ -1393,8 +1589,9 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
                     }
                     voice.a1 = (float)(-2.0 * cs / a0);
                     voice.a2 = (float)((1.0 - alpha) / a0);
-                    voice.cachedCutoff = cutoff; voice.cachedResonance = resonance; voice.cachedFilterType = filterType;
+                    voice.appliedCutoff = applied; voice.cachedResonance = resonance; voice.cachedFilterType = filterType;
                 }
+                voice.cachedCutoff = cutoff; // the smoothed cutoff, before the envelope
                 const float outL = voice.b0 * l + voice.z1L;
                 voice.z1L = voice.b1 * l - voice.a1 * outL + voice.z2L;
                 voice.z2L = voice.b2 * l - voice.a2 * outL;
@@ -1433,6 +1630,17 @@ void MultiSamplomaticAudioProcessor::processBlock(juce::AudioBuffer<float>& buff
     for (const auto& voice : voices)
         if (voice.active && voice.slot >= 0 && voice.slot < numSlots)
             activeSlotVoices[(size_t)voice.slot].store(true, std::memory_order_relaxed);
+
+    // Report only; nothing here touches the sound.
+    const int shownSlot = playheadSlot.load(std::memory_order_relaxed);
+    const Voice* newest = nullptr;
+    for (const auto& voice : voices)
+        if (voice.active && voice.slot == shownSlot && voice.terminationRemaining == 0 && voice.sample != nullptr
+            && (newest == nullptr || voice.age > newest->age))
+            newest = &voice;
+    const int frames = newest != nullptr ? newest->sample->audio.getNumSamples() : 0;
+    playheadPosition.store(frames > 0 ? (float)juce::jlimit(0.0, 1.0, newest->position / frames) : -1.0f,
+                           std::memory_order_relaxed);
 }
 
 juce::AudioProcessorEditor* MultiSamplomaticAudioProcessor::createEditor()
@@ -1493,6 +1701,7 @@ void MultiSamplomaticAudioProcessor::getStateInformation(juce::MemoryBlock& dest
         e->setAttribute("path", getSamplePath(i));
         e->setAttribute("reverse", s.reverse.load());
         e->setAttribute("oneShot", s.oneShot.load());
+        e->setAttribute("keepLength", s.keepLength.load());
         e->setAttribute("muted", s.muted.load());
         e->setAttribute("soloed", s.soloed.load());
         e->setAttribute("chokeGroup", s.chokeGroup.load());
@@ -1517,6 +1726,8 @@ void MultiSamplomaticAudioProcessor::getStateInformation(juce::MemoryBlock& dest
         e->setAttribute("end", s.end.load());
         e->setAttribute("volumeVelocitySensitivity", s.volumeVelocitySensitivity.load());
         e->setAttribute("invertVolumeVelocity", s.invertVolumeVelocity.load());
+        e->setAttribute("startVelocity", s.startVelocity.load());
+        e->setAttribute("velocityCurve", s.velocityCurve.load());
         e->setAttribute("attack", s.attack.load());
         e->setAttribute("decay", s.decay.load());
         e->setAttribute("sustain", s.sustain.load());
@@ -1527,6 +1738,12 @@ void MultiSamplomaticAudioProcessor::getStateInformation(juce::MemoryBlock& dest
         e->setAttribute("filterCutoff", s.filterCutoff.load());
         e->setAttribute("filterResonance", s.filterResonance.load());
         e->setAttribute("filterType", s.filterType.load());
+        e->setAttribute("filterEnvAmount", s.filterEnvAmount.load());
+        e->setAttribute("filterEnvVelocity", s.filterEnvVelocity.load());
+        e->setAttribute("filterAttack", s.filterAttack.load());
+        e->setAttribute("filterDecay", s.filterDecay.load());
+        e->setAttribute("filterSustain", s.filterSustain.load());
+        e->setAttribute("filterRelease", s.filterRelease.load());
         e->setAttribute("polyphony", s.polyphony.load());
     }
     xml.setAttribute("globalCutoffRange", globalCutoffRange.load()); xml.setAttribute("globalResonanceRange", globalResonanceRange.load());
@@ -1716,6 +1933,7 @@ void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int s
         if (i < 0 || i >= numSlots) continue;
         auto& s = slots[(size_t)i];
         s.reverse.store(e->getBoolAttribute("reverse", false));
+        s.keepLength.store(e->getBoolAttribute("keepLength", false));
         s.oneShot.store(e->getBoolAttribute("oneShot", false));
         s.muted.store(e->getBoolAttribute("muted", false));
         s.soloed.store(e->getBoolAttribute("soloed", false));
@@ -1744,6 +1962,8 @@ void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int s
         s.end.store((float)e->getDoubleAttribute("end", 1.0));
         s.volumeVelocitySensitivity.store(juce::jlimit(0.0f, 1.0f, (float)e->getDoubleAttribute("volumeVelocitySensitivity", 1.0)));
         s.invertVolumeVelocity.store(e->getBoolAttribute("invertVolumeVelocity", false));
+        s.startVelocity.store(juce::jlimit(0.0f, 1.0f, (float)e->getDoubleAttribute("startVelocity", 0.0)));
+        s.velocityCurve.store(juce::jlimit(0, 2, e->getIntAttribute("velocityCurve", 0)));
         s.attack.store((float)e->getDoubleAttribute("attack", 0.005));
         s.decay.store((float)e->getDoubleAttribute("decay", 0.080));
         s.sustain.store((float)e->getDoubleAttribute("sustain", 0.85));
@@ -1756,6 +1976,17 @@ void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int s
         s.filterCutoff.store((float)e->getDoubleAttribute("filterCutoff", 12000.0));
         s.filterResonance.store((float)e->getDoubleAttribute("filterResonance", 0.707));
         s.filterType.store(juce::jlimit(0, 3, e->getIntAttribute("filterType", 0)));
+        auto readValue = [&](const char* key, float fallback, float lowest, float highest)
+        {
+            const double v = e->getDoubleAttribute(key, fallback);
+            return std::isfinite(v) ? juce::jlimit(lowest, highest, (float)v) : fallback;
+        };
+        s.filterEnvAmount.store(readValue("filterEnvAmount", 0.0f, -8.0f, 8.0f));
+        s.filterEnvVelocity.store(readValue("filterEnvVelocity", 0.0f, 0.0f, 1.0f));
+        s.filterAttack.store(readValue("filterAttack", 0.005f, 0.001f, 5.0f));
+        s.filterDecay.store(readValue("filterDecay", 0.200f, 0.020f, 5.0f));
+        s.filterSustain.store(readValue("filterSustain", 0.0f, 0.0f, 1.0f));
+        s.filterRelease.store(readValue("filterRelease", 0.200f, 0.020f, 10.0f));
         s.polyphony.store(juce::jlimit(1, 64, (int)e->getIntAttribute("polyphony", 64)));
         const juce::File f(e->getStringAttribute("path"));
         const auto path = e->getStringAttribute("path");
@@ -1763,7 +1994,7 @@ void MultiSamplomaticAudioProcessor::setStateInformation(const void* data, int s
         {
             auto missing = std::make_shared<SampleData>();
             missing->path = path;
-            std::atomic_store(&s.sample, std::shared_ptr<const SampleData>(missing));
+            publishSample(i, missing);
             slotWasAssigned[(size_t)i].store(true);
             laneCount.store(juce::jmax(laneCount.load(), juce::jmin(numSlots, i + 2)));
         }

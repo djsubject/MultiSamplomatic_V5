@@ -1,4 +1,4 @@
-MULTISAMPLOMATIC V5 | SUBJECT AUDIO | RELEASE 5.2.0
+MULTISAMPLOMATIC V5 | SUBJECT AUDIO | RELEASE 5.3.0
 
 Windows x64: extract this entire folder, then run BUILD_WINDOWS.bat.
 CMake, Git and Visual Studio with the Desktop development with C++ workload are required.
@@ -12,11 +12,12 @@ outside all scanned VST3 folders. Only keep one installed copy with this plug-in
 Copy the entire .vst3 bundle (not only its inner binary) to your VST3 folder and rescan.
 
 See docs/BUILD.md for macOS and Linux build guidance.
-See docs/MultiSamplomatic_V5.2.0_User_Manual.pdf for the user manual and CHANGELOG.md for what changed.
-See docs/REAPER_BRIDGE.md for the optional REAPER bridge.
+See docs/MultiSamplomatic_V5.3.0_User_Manual.pdf for the user manual and CHANGELOG.md for what changed.
+See docs/REAPER_BRIDGE.md for the optional REAPER bridge and Media Explorer scripts.
+Upgrading from 5.2: replace the Start REAPER Bridge Listener script, stop the old listener and start it again.
 
-The product is still MultiSamplomatic V5, version 5.2.0, vendor Subject Audio.
+The product is still MultiSamplomatic V5, version 5.3.0, vendor Subject Audio.
 The legacy internal codes, paths and build target are intentional for compatibility.
 
 This is a source package, not a compiled plug-in. Test the release build in project copies
-before replacing your working version. macOS and Linux builds of 5.2 are unverified.
+before replacing your working version. macOS and Linux builds of 5.3 are unverified.

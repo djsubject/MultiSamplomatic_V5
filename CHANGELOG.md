@@ -1,5 +1,38 @@
 # Release notes
 
+## V5.3.0
+
+- Right-click a slot number or name to copy and paste its sound settings.
+- Search box: type part of a sample name to jump to it (Enter for the next match).
+- A note name in a file name (for example `Piano C3.wav`) sets the ROOT key when it is loaded into an empty slot.
+- Files dropped on the empty space under the slot list load into new slots instead of replacing the selected one.
+- Envelope: drag the sustain line to set its level; the mouse pointer shows what can be dragged (from Maciej Czub's fork).
+- Envelope curves: drag the attack, decay or release line to bend it; double-click it to straighten.
+- Studio is now the default layout (a layout you picked yourself is kept).
+- Normalise (Studio): play selected samples at full level without changing the files.
+- Spread keys (Studio): stretch the selected samples' key zones to meet each other.
+- Mapping zones show a small waveform of the sample when there is room (idea from Maciej Czub's fork).
+- A highlight shows that files can be dropped on the sample, envelope and filter views.
+- Loading or dropping a file into a used slot now keeps its sound settings (trim, loop points and stretch reset).
+
+- Sample names are offered to the host as piano roll note names.
+
+- Time stretch: a per-slot SPEED control, and "Keep settings" on import from REAPER (play rate, pitch and preserve pitch). Replace the Start REAPER Bridge Listener script.
+
+- Per-slot play mode: Poly, Mono or Legato, with glide time (replaces the SLOT POLY caption; the voice limit shows in Poly). Optional "Glide every note" also slides after the last key was lifted.
+
+- STOP ALL button (all layouts): stops every sounding note, including one-shots and loops.
+
+- Studio layout, Filter tab: a filter response graph you can drag (left/right cutoff, up/down resonance). Based on the filter graph in Maciej Czub's (maciejczub) interface.
+
+Performance work by Maciej Czub (maciejczub), adapted to 5.2:
+
+- Optional Low CPU note start (PITCH MODE menu, off by default): KEEP LENGTH notes start resampled and fade to the REAPER pitch shifter, spreading its start-up work over several blocks.
+- 16 pitch shifters are kept ready.
+- Slots using the same file share one copy of its audio.
+- The window redraws only what has changed.
+- Two extra REAPER scripts: load the last previewed Media Explorer file into a new instance, or into the current one. Several selected files load into consecutive slots when js_ReaScriptAPI (ReaPack) is installed. A third loads only the highlighted part. Load them into the Media Explorer section of the Action List.
+
 ## V5.2.0
 
 - New Studio layout (right-click the plug-in title). Compact and Classic remain.

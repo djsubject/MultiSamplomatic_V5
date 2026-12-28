@@ -1,6 +1,6 @@
 # MultiSamplomatic V5
 
-**Subject Audio · Release 5.2.0 · VST3 multisampler**
+**Subject Audio · Release 5.3.0 · VST3 multisampler**
 
 A streamlined, multi-output sampler designed around working quickly with audio samples and MIDI inside REAPER. Load individual hits, slice loops non-destructively, build layered instruments and route samples to separate mixer channels.
 
@@ -9,7 +9,13 @@ A streamlined, multi-output sampler designed around working quickly with audio s
 ## Features
 
 - 128 sample slots, dynamic lanes and 16 stereo output pairs.
-- Key and velocity zones, root-note tuning, per-slot polyphony, sample reverse and one-shot playback.
+- Key and velocity zones, root-note tuning, sample reverse and one-shot playback.
+- Poly, Mono or Legato per slot, with glide, and a STOP ALL button.
+- SPEED per slot: time stretch in REAPER (in Classic mode it changes pitch like tape).
+- Envelope curves, a draggable filter response graph, NORMALISE and SPREAD KEYS.
+- Sample search, ROOT keys read from note names in file names, and copy/paste of slot sound settings.
+- Small waveforms in the mapping zones, and sample names on REAPER's piano roll.
+- REAPER scripts to load one or several samples straight from the Media Explorer.
 - Waveform trimming, zoom and remembered source-file views.
 - Graphical volume ADSR, plus a filter envelope with its own ADSR, amount and velocity control.
 - Velocity to volume and to sample start, with Linear, Soft and Hard curves and optional inversion.
@@ -31,16 +37,16 @@ A streamlined, multi-output sampler designed around working quickly with audio s
 
 1. Build the VST3 following [Build instructions](docs/BUILD.md), or install a compatible prebuilt VST3 bundle when available from the project's releases.
 2. Insert MultiSamplomatic V5 as an instrument. Load or drag audio files into the sampler, map the samples to MIDI notes, and play.
-3. For separate outputs, configure your host's routing. For importing from REAPER Arrange, load the optional [bridge scripts](docs/REAPER_BRIDGE.md).
+3. For separate outputs, configure your host's routing. For importing from REAPER Arrange, load the optional [bridge scripts](docs/REAPER_BRIDGE.md). For loading from the Media Explorer, see [the Media Explorer scripts](docs/REAPER_BRIDGE.md#media-explorer-scripts).
 
-[**Download the illustrated V5.2.0 user manual (PDF)**](https://raw.githubusercontent.com/djsubject/MultiSamplomatic_V5/main/docs/MultiSamplomatic_V5.2.0_User_Manual.pdf) · [Build instructions](docs/BUILD.md) · [Release notes](CHANGELOG.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md) · [Release provenance](docs/RELEASE_PROVENANCE.md)
+[**Download the illustrated V5.3.0 user manual (PDF)**](https://raw.githubusercontent.com/djsubject/MultiSamplomatic_V5/main/docs/MultiSamplomatic_V5.3.0_User_Manual.pdf) · [Build instructions](docs/BUILD.md) · [Release notes](CHANGELOG.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md) · [Release provenance](docs/RELEASE_PROVENANCE.md)
 ## Supported and tested environments
 
 | Platform | Status |
 | --- | --- |
-| Windows x64 with REAPER | Main tested platform; all 44 final alpha checks, real-world beta testing and all 12 final release smoke tests passed (user-reported). |
+| Windows x64 with REAPER | Main tested platform; real-world beta testing of each release, including 5.2 projects sounding identical in 5.3 (user-reported). |
 | macOS (Intel / Apple Silicon) | CMake build guidance provided; build and host behaviour not yet verified. |
-| Linux x64 (native VST3) | Community build of 5.1 contributed by axel_ef. Built on LMDE 7 / Debian 13 without source modifications, and tested by the contributor in REAPER 7.86+dev1221 and Ardour 9.10.45. 5.2 has not yet been verified. |
+| Linux x64 (native VST3) | Community builds of 5.1 and 5.2 contributed by axel_ef. 5.1 was built on LMDE 7 / Debian 13 without source modifications, and tested by the contributor in REAPER 7.86+dev1221 and Ardour 9.10.45. 5.3 has not yet been verified. |
 
 The REAPER Lua bridge is written for Windows, macOS and Linux, and has been tested on Windows and Linux. macOS is untested. Ordinary file-based sampling does not need the bridge.
 
@@ -58,7 +64,7 @@ The REAPER Lua bridge is written for Windows, macOS and Linux, and has been test
 
 ![Loop markers and playback line](docs/screenshots/loop-crossfade.png)
 
-See the [release notes](CHANGELOG.md) for what changed in 5.2.
+See the [release notes](CHANGELOG.md) for what changed in 5.3.
 
 ## Community development
 
@@ -70,5 +76,5 @@ No sample library is included. Projects and reference-only kits use external aud
 
 ## Thanks
 
-- **Maciej Czub** (maciejczub): the REAPER pitch shifting behind KEEP LENGTH.
-- **axel_ef**: the community Linux build of 5.1.
+- **Maciej Czub** (maciejczub): the REAPER pitch shifting behind KEEP LENGTH; in 5.3 the performance work (lower CPU and memory use), the filter graph, the draggable envelope comforts and the idea for waveforms in the mapping zones.
+- **axel_ef**: the community Linux builds of 5.1 and 5.2.

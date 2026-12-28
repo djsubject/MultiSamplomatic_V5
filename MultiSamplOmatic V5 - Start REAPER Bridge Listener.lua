@@ -181,9 +181,14 @@ local function importItems(single)
     local finish=offset+len*rate
     local sourceLength, beats=reaper.GetMediaSourceLength(src)
     local canOriginal=markers==0 and not beats and finish<=sourceLength+0.00001
+    local preserve=reaper.GetMediaItemTakeInfo_Value(take,'B_PPITCH')~=0
     local changed=math.abs(rate-1)>0.000001 or markers>0 or math.abs(pitch)>0.000001
     if not changed and not canOriginal then report('Unsupported loop or source range'); return end
-    items[#items+1]={item=item,path=path,start=offset,finish=finish,changed=changed,canOriginal=canOriginal,order=i}
+    -- The sampler can hold these itself: speed 25% to 400%, pitch within 24 semitones.
+    local total=preserve and pitch or pitch+12*math.log(rate)/math.log(2)
+    local canKeep=canOriginal and rate>=0.25 and rate<=4 and math.abs(total)<=24
+    items[#items+1]={item=item,path=path,start=offset,finish=finish,changed=changed,canKeep=canKeep,
+      rate=rate,pitch=pitch,preserve=preserve,order=i}
   end
   table.sort(items,function(a,b) local x=reaper.GetMediaItemInfo_Value(a.item,'D_POSITION'); local y=reaper.GetMediaItemInfo_Value(b.item,'D_POSITION'); return x<y or (x==y and a.order<b.order) end)
   local all
@@ -191,12 +196,17 @@ local function importItems(single)
     if e.changed then
       local choice=all
       if not choice then
-        choice=reaper.ShowMessageBox('Pitch or time-stretch detected:\n'..e.path..'\n\nYes: Render and import\nNo: Original source (ignore stretch/pitch)\nCancel: Cancel entire import','MultiSamplomatic Smart Import',3)
-        if choice==2 then return end
-        if count>1 and reaper.ShowMessageBox('Apply this choice to all remaining changed items?','MultiSamplomatic',4)==6 then all=choice end
+        if e.canKeep then
+          choice=reaper.ShowMessageBox('Pitch or time-stretch detected:\n'..e.path..'\n\nYes: Keep settings (original file, speed and pitch stay adjustable)\nNo: Render and import (baked into a new file)\nCancel: Cancel entire import','MultiSamplomatic Smart Import',3)
+          if choice==2 then return end
+          if count>1 and reaper.ShowMessageBox('Apply this choice to all remaining changed items?','MultiSamplomatic',4)==6 then all=choice end
+        else
+          if reaper.ShowMessageBox('This item can only be rendered (stretch markers, loop, or out of range):\n'..e.path..'\n\nOK: Render and import\nCancel: Cancel entire import','MultiSamplomatic Smart Import',1)==2 then return end
+          choice=7
+        end
       end
-      if choice==7 and not e.canOriginal then report('Original import unavailable for stretch markers or out-of-range source; choose Render instead.'); return end
-      e.render=choice==6
+      e.keep=choice==6 and e.canKeep
+      e.render=not e.keep
     end
   end
   local needsRender=false
@@ -214,8 +224,16 @@ local function importItems(single)
   end
   local out=io.open(outputTemp,'w')
   if not out then report('Cannot write import'); return end
-  out:write('MSOM_IMPORT_MULTI_V1\n',#items,'\n')
-  for i,e in ipairs(items) do out:write(string.format('%d\n%.12f\n%.12f\n%s\n',slot+i-1,e.start,e.finish,e.path)) end
+  -- The longer format is only used when settings are kept, so 5.2 still understands the rest.
+  local anyKept=false
+  for _,e in ipairs(items) do if e.keep then anyKept=true end end
+  out:write(anyKept and 'MSOM_IMPORT_MULTI_V2\n' or 'MSOM_IMPORT_MULTI_V1\n',#items,'\n')
+  for i,e in ipairs(items) do
+    out:write(string.format('%d\n%.12f\n%.12f\n%s\n',slot+i-1,e.start,e.finish,e.path))
+    if anyKept then
+      out:write(string.format('%.12f\n%.12f\n%d\n',e.rate,e.pitch,e.keep and (e.preserve and 1 or 0) or -1))
+    end
+  end
   out:close(); os.remove(outputPath)
   local ok,err=os.rename(outputTemp,outputPath)
   if not ok then report(tostring(err)); return end

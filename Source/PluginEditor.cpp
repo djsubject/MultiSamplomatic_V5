@@ -106,6 +106,144 @@ void MultiSamplomaticFineSlider::ChildWheelListener::mouseDown(const juce::Mouse
     }
 }
 
+// Magnitude of the same biquads that the engine runs.
+double MultiSamplomaticFilterGraph::decibels(const State& s, double frequency)
+{
+    const double nyquistLimit = s.sampleRate * 0.45;
+    const double w0 = juce::MathConstants<double>::twoPi * juce::jlimit(20.0, nyquistLimit, s.cutoff) / s.sampleRate;
+    const double cs = std::cos(w0), alpha = std::sin(w0) / (2.0 * juce::jlimit(0.1, 10.0, s.resonance));
+    double b0, b1, b2;
+    if (s.type == 1)      { b0 = (1.0 + cs) * 0.5; b1 = -(1.0 + cs); b2 = b0; }
+    else if (s.type == 2) { b0 = alpha; b1 = 0.0; b2 = -alpha; }
+    else if (s.type == 3) { b0 = 1.0; b1 = -2.0 * cs; b2 = 1.0; }
+    else                  { b0 = (1.0 - cs) * 0.5; b1 = 1.0 - cs; b2 = b0; }
+    const double a0 = 1.0 + alpha, a1 = -2.0 * cs, a2 = 1.0 - alpha;
+    const double w = juce::MathConstants<double>::twoPi * juce::jmin(frequency, s.sampleRate * 0.4999) / s.sampleRate;
+    const auto power = [w](double c0, double c1, double c2)
+    {
+        const double re = c0 + c1 * std::cos(w) + c2 * std::cos(2.0 * w);
+        const double im = c1 * std::sin(w) + c2 * std::sin(2.0 * w);
+        return re * re + im * im;
+    };
+    return 10.0 * std::log10(juce::jmax(1.0e-8, power(b0, b1, b2) / power(a0, a1, a2)));
+}
+
+void MultiSamplomaticFilterGraph::refreshIfChanged()
+{
+    if (!isVisible() || !getState) return;
+    const auto now = getState();
+    if (now.cutoff != painted.cutoff || now.resonance != painted.resonance || now.type != painted.type
+        || now.on != painted.on || now.sampleRate != painted.sampleRate)
+        repaint();
+}
+
+void MultiSamplomaticFilterGraph::paint(juce::Graphics& g)
+{
+    if (!getState) return;
+    painted = getState();
+    const auto area = getLocalBounds().toFloat();
+    const float width = area.getWidth(), height = area.getHeight();
+    g.setColour(juce::Colour(0xff151c25));
+    g.fillRoundedRectangle(area, 5.0f);
+    const auto xOf = [width](double f) { return (float)(std::log(f / 20.0) / std::log(1000.0)) * width; };
+    const auto yOf = [height](double dB) { return height * (float)((24.0 - dB) / 60.0); };
+    g.setFont(11.0f);
+    for (const auto& [frequency, text] : { std::pair<double, const char*>(100.0, "100"), { 1000.0, "1k" }, { 10000.0, "10k" } })
+    {
+        g.setColour(juce::Colours::white.withAlpha(0.08f)); g.drawVerticalLine((int)xOf(frequency), 0.0f, height);
+        g.setColour(juce::Colours::white.withAlpha(0.45f)); g.drawText(text, (int)xOf(frequency) + 4, (int)height - 18, 40, 14, juce::Justification::centredLeft);
+    }
+    g.setColour(juce::Colours::white.withAlpha(0.15f)); g.drawHorizontalLine((int)yOf(0.0), 0.0f, width);
+    const auto colour = juce::Colour(painted.on ? 0xff36c7b2 : 0xff6b7785);
+    juce::Path curve;
+    for (float x = 0.0f; x <= width; x += 1.5f)
+    {
+        const float y = juce::jlimit(-2.0f, height + 2.0f, yOf(decibels(painted, 20.0 * std::pow(1000.0, (double)(x / width)))));
+        if (x == 0.0f) curve.startNewSubPath(x, y); else curve.lineTo(x, y);
+    }
+    {
+        const juce::Graphics::ScopedSaveState saved(g);
+        g.reduceClipRegion(getLocalBounds());
+        auto fill = curve;
+        fill.lineTo(width, height); fill.lineTo(0.0f, height); fill.closeSubPath();
+        g.setColour(colour.withAlpha(0.18f)); g.fillPath(fill);
+        g.setColour(colour); g.strokePath(curve, juce::PathStrokeType(2.0f));
+    }
+    const float px = juce::jlimit(8.0f, width - 8.0f, xOf(cutoff.getValue()));
+    // Low and high pass have a gain of Q at the cutoff, so there the point sits on the curve.
+    const float py = juce::jlimit(8.0f, height - 8.0f, yOf(painted.type < 2 ? 20.0 * std::log10(painted.resonance) : 0.0));
+    g.setColour(painted.on ? juce::Colours::white : juce::Colour(0xff9aa5b1));
+    g.fillEllipse(px - 7.0f, py - 7.0f, 14.0f, 14.0f);
+    const auto hz = painted.cutoff >= 1000.0 ? juce::String(painted.cutoff / 1000.0, 2) + " kHz" : juce::String(juce::roundToInt(painted.cutoff)) + " Hz";
+    g.setColour(juce::Colours::white.withAlpha(0.75f));
+    g.drawText(hz + "   Q " + juce::String(painted.resonance, 2) + (painted.on ? "" : "   (off: drag to turn on)"),
+               getLocalBounds().reduced(8, 6), juce::Justification::topLeft);
+}
+
+// One undo step for each gesture, recorded only when something is about to change.
+void MultiSamplomaticFilterGraph::beginEdit()
+{
+    if (editing) return;
+    editing = true;
+    if (onBeginEdit) onBeginEdit();
+    if (getState && !getState().on && onTurnOn) onTurnOn();
+}
+
+void MultiSamplomaticFilterGraph::mouseDown(const juce::MouseEvent& e)
+{
+    editing = false;
+    if (e.mods.isPopupMenu())
+    {
+        juce::PopupMenu menu;
+        menu.addItem(1, "Cutoff MIDI controller...");
+        menu.addItem(2, "Resonance MIDI controller...");
+        juce::Component::SafePointer<MultiSamplomaticFilterGraph> safe(this);
+        menu.showMenuAsync(juce::PopupMenu::Options(), [safe](int result) {
+            if (safe != nullptr && result != 0 && safe->onControllerMenu) safe->onControllerMenu(result == 2);
+        });
+        return;
+    }
+    last = e.position;
+    cutoffAt = std::log(cutoff.getValue() / 20.0) / std::log(1000.0);
+    resonanceAt = resonance.valueToProportionOfLength(resonance.getValue());
+}
+
+// Values move from where they are, so a click alone changes nothing. Shift or Ctrl is finer.
+void MultiSamplomaticFilterGraph::mouseDrag(const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu() || e.getDistanceFromDragStart() < 2) return;
+    beginEdit();
+    const double speed = e.mods.isShiftDown() || e.mods.isCtrlDown() ? 0.1 : 1.0;
+    cutoffAt = juce::jlimit(0.0, 1.0, cutoffAt + speed * (e.position.x - last.x) / juce::jmax(1, getWidth()));
+    resonanceAt = juce::jlimit(0.0, 1.0, resonanceAt - speed * (e.position.y - last.y) / juce::jmax(1, getHeight()));
+    last = e.position;
+    // Only the direction that moved is written, so a straight drag leaves the other value alone.
+    if (e.getDistanceFromDragStartX() != 0) cutoff.setValue(20.0 * std::pow(1000.0, cutoffAt), juce::sendNotificationSync);
+    if (e.getDistanceFromDragStartY() != 0) resonance.setValue(resonance.proportionOfLengthToValue(resonanceAt), juce::sendNotificationSync);
+    repaint();
+}
+
+void MultiSamplomaticFilterGraph::mouseDoubleClick(const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu()) return;
+    editing = false;
+    beginEdit();
+    cutoff.setValue(12000.0, juce::sendNotificationSync);
+    resonance.setValue(0.707, juce::sendNotificationSync);
+    repaint();
+}
+
+// The wheel changes resonance.
+void MultiSamplomaticFilterGraph::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    if (wheel.deltaY == 0.0f) return;
+    beginEdit(); // one undo step until the pointer leaves the graph
+    const double step = (e.mods.isShiftDown() || e.mods.isCtrlDown() ? 0.005 : 0.03) * (wheel.deltaY > 0.0f ? 1.0 : -1.0);
+    resonance.setValue(resonance.proportionOfLengthToValue(
+        juce::jlimit(0.0, 1.0, resonance.valueToProportionOfLength(resonance.getValue()) + step)), juce::sendNotificationSync);
+    repaint();
+}
+
 void MultiSamplomaticFineSlider::resetToDefault()
 {
     hideTextBox(true); // discard the editor's text so it cannot overwrite the reset
@@ -643,9 +781,11 @@ juce::Rectangle<float> MultiSamplomaticADSRComponent::graphArea() const
 double MultiSamplomaticADSRComponent::playbackSpeed() const
 {
     auto& slot = processor.getSlot(selectedSlot);
-    if (slot.keepLength.load() && processor.getActivePitchMode() != MultiSamplomaticAudioProcessor::classicPitchMode)
-        return 1.0;
-    return std::pow(2.0, slot.pitch.load() / 12.0);
+    const double speed = slot.speed.load();
+    if (processor.getActivePitchMode() != MultiSamplomaticAudioProcessor::classicPitchMode
+        && (slot.keepLength.load() || std::abs(speed - 1.0) > 1.0e-6))
+        return speed;
+    return std::pow(2.0, slot.pitch.load() / 12.0) * speed;
 }
 
 // Seconds START-END lasts when played at the root note.
@@ -695,11 +835,36 @@ std::array<juce::Point<float>, 4> MultiSamplomaticADSRComponent::handlePoints() 
              juce::Point<float>(plot.getX() + off * pps, plot.getBottom() - 6.0f) };
 }
 
+std::atomic<float>& MultiSamplomaticADSRComponent::shownCurve(int line) const
+{
+    auto& slot = processor.getSlot(selectedSlot);
+    if (filterMode) return line == 0 ? slot.filterAttackCurve : line == 1 ? slot.filterDecayCurve : slot.filterReleaseCurve;
+    return line == 0 ? slot.attackCurve : line == 1 ? slot.decayCurve : slot.releaseCurve;
+}
+
+float MultiSamplomaticADSRComponent::shownLevelAt(float seconds) const
+{
+    const auto shown = shownEnvelope();
+    const float attack = juce::jmax(0.001f, shown.attack.load());
+    const float decay = juce::jmax(filterMode ? 0.020f : 0.001f, shown.decay.load());
+    const float sustain = shown.sustain.load();
+    const float release = juce::jmax(filterMode ? 0.020f : 0.003f, shown.release.load());
+    auto held = [&](float t)
+    {
+        if (t < attack) return EnvCurve::attack(t / attack, shownCurve(0).load());
+        if (t < attack + decay) return EnvCurve::decay((t - attack) / decay, sustain, shownCurve(1).load());
+        return sustain;
+    };
+    const float off = noteOffSeconds();
+    if (processor.getSlot(selectedSlot).oneShot.load() || seconds < off) return held(seconds);
+    return held(off) * EnvCurve::release(1.0f - (seconds - off) / release, shownCurve(2).load());
+}
+
 void MultiSamplomaticADSRComponent::refreshIfChanged()
 {
     auto& slot = processor.getSlot(selectedSlot);
     const auto sample = std::atomic_load(&slot.sample);
-    const std::array<double, 21> now {
+    const std::array<double, 27> now {
         playbackSpeed(),
         (double)selectedSlot, (double)(size_t)sample.get(), slot.start.load(), slot.end.load(), slot.pitch.load(),
         slot.attack.load(), slot.decay.load(), slot.sustain.load(), slot.release.load(),
@@ -708,6 +873,7 @@ void MultiSamplomaticADSRComponent::refreshIfChanged()
         (double)slot.loopStart.load() + 2.0 * slot.loopEnd.load() + 8.0 * slot.loopCrossfadeMs.load(),
         slot.filterAttack.load(), slot.filterDecay.load(), slot.filterSustain.load(), slot.filterRelease.load(),
         slot.filterEnvAmount.load(), slot.filterEnabled.load() ? 1.0 : 0.0,
+        slot.attackCurve.load(), slot.decayCurve.load(), slot.releaseCurve.load(), slot.filterAttackCurve.load(), slot.filterDecayCurve.load(), slot.filterReleaseCurve.load(),
         (processor.globalFilterMode.load() ? 2.0 : 0.0) + (processor.globalFilterEnabled.load() ? 1.0 : 0.0) };
     if (now != lastDrawn) { lastDrawn = now; repaint(); }
 }
@@ -735,14 +901,14 @@ void MultiSamplomaticADSRComponent::paint(juce::Graphics& g)
 
     auto held = [&](float t)
     {
-        if (t < attack) return t / attack;
-        if (t < attack + decay) return 1.0f - (1.0f - sustain) * (t - attack) / decay;
+        if (t < attack) return EnvCurve::attack(t / attack, slot.attackCurve.load());
+        if (t < attack + decay) return EnvCurve::decay((t - attack) / decay, sustain, slot.decayCurve.load());
         return sustain;
     };
     auto level = [&](float t)
     {
         if (oneShot || t < off) return held(t);
-        return juce::jmax(0.0f, held(off) * (1.0f - (t - off) / release));
+        return held(off) * EnvCurve::release(1.0f - (t - off) / release, slot.releaseCurve.load());
     };
 
     g.setFont(10.0f);
@@ -823,21 +989,7 @@ void MultiSamplomaticADSRComponent::paint(juce::Graphics& g)
 
     // The waveform always shows volume; the line shows whichever envelope is selected.
     const auto shown = shownEnvelope();
-    const float shownAttack = juce::jmax(0.001f, shown.attack.load());
-    const float shownDecay = juce::jmax(filterMode ? 0.020f : 0.001f, shown.decay.load());
     const float shownSustain = shown.sustain.load();
-    const float shownRelease = juce::jmax(filterMode ? 0.020f : 0.003f, shown.release.load());
-    auto shownHeld = [&](float t)
-    {
-        if (t < shownAttack) return t / shownAttack;
-        if (t < shownAttack + shownDecay) return 1.0f - (1.0f - shownSustain) * (t - shownAttack) / shownDecay;
-        return shownSustain;
-    };
-    auto shownLevel = [&](float t)
-    {
-        if (oneShot || t < off) return shownHeld(t);
-        return juce::jmax(0.0f, shownHeld(off) * (1.0f - (t - off) / shownRelease));
-    };
     const auto lineColour = juce::Colour(filterMode ? 0xffe0a84b : accent);
 
     juce::Path envelope;
@@ -846,7 +998,7 @@ void MultiSamplomaticADSRComponent::paint(juce::Graphics& g)
     for (int i = 0; i <= points; ++i)
     {
         const float x = plot.getX() + plot.getWidth() * i / points;
-        envelope.lineTo(x, base - shownLevel((x - plot.getX()) / pps) * height);
+        envelope.lineTo(x, base - shownLevelAt((x - plot.getX()) / pps) * height);
     }
     {
         juce::Graphics::ScopedSaveState state(g);
@@ -877,7 +1029,8 @@ void MultiSamplomaticADSRComponent::paint(juce::Graphics& g)
     }
 
     auto time = [](float t) { return t < 1.0f ? juce::String(juce::roundToInt(t * 1000.0f)) + " ms" : juce::String(t, 2) + " s"; };
-    juce::String text = juce::String(filterMode ? "FILTER ENVELOPE" : "VOLUME ENVELOPE") + "    A " + time(shown.attack.load())
+    const bool brief = !filterButton.isVisible();
+    juce::String text = juce::String(brief ? "" : filterMode ? "FILTER ENVELOPE    " : "VOLUME ENVELOPE    ") + "A " + time(shown.attack.load())
         + "   D " + time(shown.decay.load()) + "   S " + juce::String(juce::roundToInt(shownSustain * 100.0f))
         + "%   R " + time(shown.release.load());
     if (filterMode)
@@ -892,18 +1045,63 @@ void MultiSamplomaticADSRComponent::paint(juce::Graphics& g)
     g.drawText(text, plot.toNearestInt().reduced(6, 2).removeFromTop(18), juce::Justification::centredRight);
 }
 
-void MultiSamplomaticADSRComponent::mouseDown(const juce::MouseEvent& e)
+int MultiSamplomaticADSRComponent::pointAt(juce::Point<float> position) const
 {
     const bool oneShot = processor.getSlot(selectedSlot).oneShot.load();
     const auto handles = handlePoints();
-    const double span = visibleSeconds();
     int found = 0;
     float best = 16.0f;
     for (int i = 0; i < (oneShot ? 2 : 4); ++i)
     {
-        const float d = handles[(size_t)i].getDistanceFrom(e.position);
+        const float d = handles[(size_t)i].getDistanceFrom(position);
         if (d < best) { best = d; found = i + 1; }
     }
+    if (found != 0) return found;
+    // The sustain line runs from the decay point to note-off (or to the edge for one-shots).
+    const auto plot = graphArea();
+    const float right = oneShot ? plot.getRight() : juce::jmin(plot.getRight(), handles[3].x);
+    if (position.x > handles[1].x && position.x < right && std::abs(position.y - handles[1].y) <= 7.0f) return 5;
+
+    // The sloping lines, measured against the curve as drawn.
+    const float base = plot.getBottom() - 14.0f, height = juce::jmax(1.0f, base - (plot.getY() + 26.0f));
+    const float pps = plot.getWidth() / (float)visibleSeconds();
+    const float from[] { plot.getX(), handles[0].x, handles[3].x };
+    const float to[] { handles[0].x, handles[1].x, handles[2].x };
+    float nearest = 7.0f;
+    for (int line = 0; line < (oneShot ? 2 : 3); ++line)
+    {
+        juce::Point<float> last;
+        for (int i = 0; i <= 48; ++i)
+        {
+            const float x = from[line] + (to[line] - from[line]) * i / 48.0f;
+            // Sample just inside the ends, so each line keeps to its own stage.
+            const float inside = juce::jlimit(from[line] + 0.01f, juce::jmax(from[line] + 0.01f, to[line] - 0.01f), x);
+            const juce::Point<float> point(x, base - shownLevelAt((inside - plot.getX()) / pps) * height);
+            if (i > 0)
+            {
+                juce::Point<float> onLine;
+                const float d = juce::Line<float>(last, point).getDistanceFromPoint(position, onLine);
+                if (d < nearest && position.x < plot.getRight()) { nearest = d; found = 6 + line; }
+            }
+            last = point;
+        }
+    }
+    return found;
+}
+
+void MultiSamplomaticADSRComponent::mouseMove(const juce::MouseEvent& e)
+{
+    const int point = pointAt(e.position);
+    setMouseCursor(point == 2 ? juce::MouseCursor::UpDownLeftRightResizeCursor
+                 : point >= 5 ? juce::MouseCursor::UpDownResizeCursor
+                 : point != 0 ? juce::MouseCursor::LeftRightResizeCursor
+                              : juce::MouseCursor::NormalCursor);
+}
+
+void MultiSamplomaticADSRComponent::mouseDown(const juce::MouseEvent& e)
+{
+    const double span = visibleSeconds();
+    const int found = pointAt(e.position);
     dragSpan = span;
     dragPoint = found;
     editRecorded = false;
@@ -912,6 +1110,7 @@ void MultiSamplomaticADSRComponent::mouseDown(const juce::MouseEvent& e)
     dragAttack = envelope.attack.load(); dragDecay = envelope.decay.load();
     dragSustain = envelope.sustain.load(); dragRelease = envelope.release.load();
     dragNoteOff = noteOffSeconds();
+    if (dragPoint >= 6) dragCurve = shownCurve(dragPoint - 6).load();
     // Keep the marker still while the release length is being dragged.
     if (dragPoint == 3) manualNoteOff = dragNoteOff;
 }
@@ -931,6 +1130,18 @@ void MultiSamplomaticADSRComponent::mouseDrag(const juce::MouseEvent& e)
         repaint();
         return;
     }
+    if (dragPoint >= 6)
+    {
+        const int line = dragPoint - 6;
+        dragCurve = juce::jlimit(-1.0f, 1.0f, dragCurve + amount * 2.0f);
+        if (dragCurve == shownCurve(line).load()) return;
+        if (!editRecorded) { if (onBeginEdit) onBeginEdit(); editRecorded = true; }
+        shownCurve(line).store(dragCurve);
+        if (onCurveChanged) onCurveChanged(selectedSlot, line, dragCurve);
+        processor.notifyStateChanged();
+        repaint();
+        return;
+    }
     const auto envelope = shownEnvelope();
     float attack = envelope.attack.load(), decay = envelope.decay.load(), sustain = envelope.sustain.load(), release = envelope.release.load();
     if (dragPoint == 1) attack = dragAttack = juce::jlimit(0.001f, 5.0f, dragAttack + seconds);
@@ -939,6 +1150,7 @@ void MultiSamplomaticADSRComponent::mouseDrag(const juce::MouseEvent& e)
         decay = dragDecay = juce::jlimit(filterMode ? 0.020f : 0.001f, 5.0f, dragDecay + seconds);
         sustain = dragSustain = juce::jlimit(0.0f, 1.0f, dragSustain + amount);
     }
+    else if (dragPoint == 5) sustain = dragSustain = juce::jlimit(0.0f, 1.0f, dragSustain + amount);
     else if (dragPoint == 3) release = dragRelease = juce::jlimit(filterMode ? 0.020f : 0.001f, 10.0f, dragRelease + seconds);
     const int changed = (attack != envelope.attack.load() ? 1 : 0) | (decay != envelope.decay.load() ? 2 : 0)
         | (sustain != envelope.sustain.load() ? 4 : 0) | (release != envelope.release.load() ? 8 : 0);
@@ -969,9 +1181,18 @@ void MultiSamplomaticADSRComponent::mouseWheelMove(const juce::MouseEvent&, cons
     repaint();
 }
 
-void MultiSamplomaticADSRComponent::mouseDoubleClick(const juce::MouseEvent&)
+void MultiSamplomaticADSRComponent::mouseDoubleClick(const juce::MouseEvent& e)
 {
-    zoom = 1.0f; manualNoteOff = -1.0f;
+    // On a bent line: straighten it. Anywhere else: reset the view.
+    const int point = pointAt(e.position);
+    if (point >= 6 && shownCurve(point - 6).load() != 0.0f)
+    {
+        if (onBeginEdit) onBeginEdit();
+        shownCurve(point - 6).store(0.0f);
+        if (onCurveChanged) onCurveChanged(selectedSlot, point - 6, 0.0f);
+        processor.notifyStateChanged();
+    }
+    else { zoom = 1.0f; manualNoteOff = -1.0f; }
     repaint();
 }
 
@@ -1111,8 +1332,17 @@ void MultiSamplomaticAudioProcessorEditor::showPitchModeMenu()
                 subMenu.addItem(quality + i + idOffset, subModes[i], true, current == quality + i);
         menu.addSubMenu(name, subMenu, true, nullptr, ticked);
     }
+    constexpr int lowCpuStartId = 0x7fffffff; // cannot collide with a pitch mode
+    menu.addSeparator();
+    menu.addItem(lowCpuStartId, "Low CPU note start (start of note is resampled)", true, processor.lowCpuStart.load());
     juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor> safe(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&pitchModeButton), [safe](int result) {
+        if (safe != nullptr && result == lowCpuStartId)
+        {
+            safe->processor.lowCpuStart.store(!safe->processor.lowCpuStart.load());
+            safe->processor.notifyStateChanged();
+            return;
+        }
         if (safe == nullptr || result == 0 || result - idOffset == safe->processor.getPitchMode()) return;
         safe->processor.recordUndoState(); safe->refreshUndoButtons();
         safe->processor.setPitchMode(result - idOffset);
@@ -1204,7 +1434,7 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
     {
         juce::PropertiesFile prefs(layoutOptions());
         compactLayout = prefs.getBoolValue("compact", true);
-        studioLayout = prefs.getBoolValue("studio", false);
+        studioLayout = prefs.getBoolValue("studio", true);
     }
     for (auto* tab : { &studioSampleTab, &studioEnvelopeTab, &studioFilterTab })
     {
@@ -1501,7 +1731,7 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
     layoutContent.addAndMakeVisible(keepLengthToggle);
     polyphonyLabel.setText("SLOT POLY", juce::dontSendNotification);
     polyphonyLabel.setColour(juce::Label::textColourId, juce::Colour(textMuted));
-    layoutContent.addAndMakeVisible(polyphonyLabel);
+    layoutContent.addChildComponent(polyphonyLabel); // the play mode box takes its place
     pitchModeLabel.setText("PITCH MODE", juce::dontSendNotification);
     pitchModeLabel.setColour(juce::Label::textColourId, juce::Colour(textMuted));
     layoutContent.addAndMakeVisible(pitchModeLabel);
@@ -1519,6 +1749,74 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
         processor.notifyStateChanged();
     };
     layoutContent.addAndMakeVisible(polyphonySlider);
+    playModeBox.addItem("Poly", 1);
+    playModeBox.addItem("Mono", 2);
+    playModeBox.addItem("Legato", 3);
+    playModeBox.addSeparator();
+    playModeBox.addItem("Glide every note: OFF", 4); // a switch, not a mode; its text shows the state
+    playModeBox.setTooltip("Selected slots. Poly: notes overlap (the box beside is the voice limit). Mono: one note, restarts each time. Legato: one note, overlapping keys change pitch without restarting (the box beside is the glide time). Glide every note: also slide after the last key was lifted");
+    playModeBox.onChange = [this]
+    {
+        processor.recordUndoState(); refreshUndoButtons();
+        if (playModeBox.getSelectedId() == 4)
+        {
+            const bool always = !processor.getSlot(selectedSlot).glideAlways.load();
+            applyToSelectedSlots([always](auto& slot) { slot.glideAlways.store(always); });
+        }
+        else
+        {
+            const int mode = juce::jlimit(0, 2, playModeBox.getSelectedId() - 1);
+            applyToSelectedSlots([mode](auto& slot) { slot.playMode.store(mode); });
+        }
+        refreshPlayModeControls();
+        processor.notifyStateChanged();
+    };
+    layoutContent.addAndMakeVisible(playModeBox);
+    glideSlider.setSliderStyle(juce::Slider::LinearBar);
+    glideSlider.setRange(0.0, 1000.0, 5.0);
+    glideSlider.setSkewFactorFromMidPoint(200.0);
+    glideSlider.setTextValueSuffix(" ms");
+    glideSlider.setDoubleClickReturnValue(true, 0.0);
+    glideSlider.setScrollWheelEnabled(true);
+    glideSlider.setTooltip("Glide time: slide between overlapping notes (0 = off)");
+    glideSlider.onBeginEdit = [this] { processor.recordUndoState(); refreshUndoButtons(); };
+    glideSlider.onValueChange = [this]
+    {
+        const float value = (float)glideSlider.getValue();
+        applyToSelectedSlots([value](auto& slot) { slot.glideMs.store(value); });
+        processor.notifyStateChanged();
+    };
+    layoutContent.addChildComponent(glideSlider);
+    speedSlider.setSliderStyle(juce::Slider::LinearBar);
+    speedSlider.setRange(25.0, 400.0, 0.1);
+    speedSlider.setSkewFactorFromMidPoint(100.0);
+    speedSlider.textFromValueFunction = [](double v) { return "SPEED " + juce::String(v, 1) + " %"; };
+    speedSlider.valueFromTextFunction = [](const juce::String& text) { return text.retainCharacters("0123456789.").getDoubleValue(); };
+    speedSlider.setDoubleClickReturnValue(true, 100.0);
+    speedSlider.setScrollWheelEnabled(true);
+    speedSlider.setTooltip("Time stretch for the selected slots. Keeps the pitch with any PITCH MODE except Classic, which changes pitch like tape");
+    speedSlider.onBeginEdit = [this] { processor.recordUndoState(); refreshUndoButtons(); };
+    speedSlider.onValueChange = [this]
+    {
+        const float value = (float)(speedSlider.getValue() / 100.0);
+        applyToSelectedSlots([value](auto& slot) { slot.speed.store(value); });
+        adsr.repaint();
+        processor.notifyStateChanged();
+    };
+    speedSlider.updateText();
+    layoutContent.addAndMakeVisible(speedSlider);
+    normaliseToggle.setTooltip("Play the selected samples at full level (up to +24 dB). Your audio files are not changed");
+    normaliseToggle.onClick = [this]
+    {
+        processor.recordUndoState(); refreshUndoButtons();
+        const bool enabled = normaliseToggle.getToggleState();
+        applyToSelectedSlots([enabled](auto& slot) { slot.normalise.store(enabled); });
+        processor.notifyStateChanged();
+    };
+    layoutContent.addChildComponent(normaliseToggle);
+    spreadKeysButton.setTooltip("Stretch the key zones of the selected samples to meet each other, around their ROOT keys");
+    spreadKeysButton.onClick = [this] { spreadKeys(); };
+    layoutContent.addChildComponent(spreadKeysButton);
     oneShotToggle.setTooltip("Ignore MIDI note-off for selected samples; playback ends at the trim boundary");
     oneShotToggle.onClick = [this]
     {
@@ -1615,6 +1913,20 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
         processor.notifyStateChanged();
     };
     layoutContent.addAndMakeVisible(midiFollowToggle);
+    stopAllButton.setTooltip("Stop every sounding note, including one-shots and loops");
+    stopAllButton.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff5a2b30));
+    stopAllButton.onClick = [this] { processor.stopAllNotes(); };
+    layoutContent.addAndMakeVisible(stopAllButton);
+    searchBox.setTextToShowWhenEmpty("Find a sample...", juce::Colour(0xff8fa0b3));
+    searchBox.setTooltip("Type part of a sample name. Enter = next match, Shift+Enter = previous, Esc = clear.");
+    searchBox.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff151c25));
+    searchBox.setColour(juce::TextEditor::textColourId, juce::Colours::white);
+    searchBox.setSelectAllWhenFocused(true);
+    searchBox.onTextChange = [this] { findSample(0); };
+    searchBox.onReturnKey = [this] { findSample(juce::ModifierKeys::getCurrentModifiers().isShiftDown() ? -1 : 1); };
+    searchBox.onEscapeKey = [this] { searchBox.setText({}, true); searchBox.giveAwayKeyboardFocus(); };
+    searchCount.setColour(juce::Label::textColourId, juce::Colour(0xff8fa0b3));
+    searchCount.setInterceptsMouseClicks(false, false);
     filterModeBox.addItem("Per Sample", 1);
     filterModeBox.addItem("All Samples", 2);
     filterTypeBox.addItem("Low-pass", 1);
@@ -1648,6 +1960,31 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
         layoutContent.addAndMakeVisible(*fs);
     }
     filterCutoffSlider.onCCMenu = [this] { filterCCMenu(false); };
+    filterGraph.getState = [this]
+    {
+        const bool global = processor.globalFilterMode.load();
+        const auto& slot = processor.getSlot(selectedSlot);
+        const double rate = processor.getSampleRate();
+        return MultiSamplomaticFilterGraph::State { filterCutoffSlider.getValue(), filterResonanceSlider.getValue(),
+            rate > 0.0 ? rate : 48000.0, global ? processor.globalFilterType.load() : slot.filterType.load(),
+            global ? processor.globalFilterEnabled.load() : slot.filterEnabled.load() };
+    };
+    filterGraph.onBeginEdit = [this] { processor.recordUndoState(); refreshUndoButtons(); };
+    filterGraph.onTurnOn = [this]
+    {
+        if (processor.globalFilterMode.load()) processor.globalFilterEnabled.store(true);
+        else
+        {
+            bool any = false;
+            for (auto selected : selectedSlots) any = any || selected;
+            if (any) applyToSelectedSlots([](auto& slot) { slot.filterEnabled.store(true); });
+            else processor.getSlot(selectedSlot).filterEnabled.store(true);
+        }
+        filterEnable.setToggleState(true, juce::dontSendNotification);
+        processor.notifyStateChanged();
+    };
+    filterGraph.onControllerMenu = [this](bool isResonance) { filterCCMenu(isResonance); };
+    layoutContent.addChildComponent(filterGraph);
     filterResonanceSlider.onCCMenu = [this] { filterCCMenu(true); };
     filterCutoffSlider.setRange(20.0, 20000.0, 0.1);
     filterCutoffSlider.setSkewFactorFromMidPoint(1000.0);
@@ -2088,6 +2425,17 @@ MultiSamplomaticAudioProcessorEditor::MultiSamplomaticAudioProcessorEditor(Multi
         });
         syncSelectedRowControls();
     };
+    adsr.onCurveChanged = [this](int sourceSlot, int line, float curve)
+    {
+        const bool filterEnvelope = adsr.isFilterMode();
+        applyToRowOrSelection(sourceSlot, [=](auto& slot)
+        {
+            auto& target = filterEnvelope ? (line == 0 ? slot.filterAttackCurve : line == 1 ? slot.filterDecayCurve : slot.filterReleaseCurve)
+                                          : (line == 0 ? slot.attackCurve : line == 1 ? slot.decayCurve : slot.releaseCurve);
+            target.store(curve);
+        });
+        waveform.repaint();
+    };
     adsr.onFilterEnvelopeChanged = [this](int, float attack, float decay, float sustain, float release, int changed)
     {
         applyToSelectedSlots([=](auto& slot)
@@ -2123,6 +2471,7 @@ void MultiSamplomaticAudioProcessorEditor::publishSelectedSlot()
 void MultiSamplomaticAudioProcessorEditor::timerCallback()
 {
     adsr.refreshIfChanged();
+    filterGraph.refreshIfChanged();
     if (heldAuditionRow >= 0 && (!isShowing()
         || !rows[(size_t)heldAuditionRow].audition.isDown()
         || !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown()))
@@ -2181,7 +2530,7 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
             if (processor.mappingFollow.load() && !mapping.dragging()) mapping.follow();
         }
         mapping.scrollEdit();
-        mapping.syncNavigation(); mapping.repaint();
+        mapping.syncNavigation(); mapping.repaintIfChanged();
     }
     if ((fileDragActive || laneDragActive) && mappingDropNote >= 0)
     {
@@ -2229,7 +2578,8 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
             if (triggeredSlot >= 0 && triggeredSlot < MultiSamplomaticAudioProcessor::numSlots
                 && !juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown() && !mapping.dragging())
             {
-                selectSlot(triggeredSlot);
+                // Selecting repaints the whole editor and writes a file: do it only for a new slot.
+                if (triggeredSlot != selectedSlot || selectedCount != 1) selectSlot(triggeredSlot);
                 const int top = triggeredSlot * rowHeight(), y = rowsViewport.getViewPositionY();
                 const int height = rowsViewport.getViewArea().getHeight();
                 if (top < y || top + rowHeight() > y + height)
@@ -2292,7 +2642,6 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
             highlight.setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
             highlight.setBorderSize(juce::BorderSize<int>(0));
         }
-        highlight.repaint();
     }
 
     // The REAPER bridge only needs a modest polling rate; keep it independent
@@ -2310,10 +2659,12 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
 
     if (lines.size() < 5 || lines[0].trim() != "MSOM_IMPORT_V1")
     {
-        if (lines.size() >= 2 && lines[0].trim() == "MSOM_IMPORT_MULTI_V1")
+        const bool withSettings = lines.size() >= 2 && lines[0].trim() == "MSOM_IMPORT_MULTI_V2";
+        if (withSettings || (lines.size() >= 2 && lines[0].trim() == "MSOM_IMPORT_MULTI_V1"))
         {
+            const int stride = withSettings ? 7 : 4;
             const int count = lines[1].getIntValue();
-            if (count < 1 || count > MultiSamplomaticAudioProcessor::numSlots || lines.size() < 2 + count * 4)
+            if (count < 1 || count > MultiSamplomaticAudioProcessor::numSlots || lines.size() < 2 + count * stride)
             {
                 subtitle.setText("Multi-import data was incomplete or invalid", juce::dontSendNotification);
                 return;
@@ -2324,18 +2675,26 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
                 double start = 0.0;
                 double end = 0.0;
                 juce::File file;
+                double rate = 1.0, pitch = 0.0;
+                int preserve = -1; // -1: leave the slot's pitch settings alone
             };
             std::vector<PendingImport> pending;
             pending.reserve((size_t)count);
             int expectedSlot = -1;
             for (int n = 0; n < count; ++n)
             {
-                const int base = 2 + n * 4;
+                const int base = 2 + n * stride;
                 PendingImport entry;
                 entry.slot = lines[base].trim().getIntValue();
                 entry.start = lines[base + 1].trim().getDoubleValue();
                 entry.end = lines[base + 2].trim().getDoubleValue();
                 entry.file = juce::File(lines[base + 3].trim());
+                if (withSettings)
+                {
+                    entry.rate = lines[base + 4].trim().getDoubleValue();
+                    entry.pitch = lines[base + 5].trim().getDoubleValue();
+                    entry.preserve = lines[base + 6].trim().getIntValue();
+                }
                 if (entry.slot < 0 || entry.slot >= MultiSamplomaticAudioProcessor::numSlots
                     || (n > 0 && entry.slot != expectedSlot)
                     || entry.start < 0.0 || entry.end <= entry.start
@@ -2355,7 +2714,11 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
             int firstSlot = pending.front().slot;
             for (const auto& entry : pending)
                 if (processor.importSampleWithTrim(entry.slot, entry.file, entry.start, entry.end))
+                {
+                    if (entry.preserve >= 0)
+                        processor.applyReaperSettings(entry.slot, entry.rate, entry.pitch, entry.preserve != 0);
                     ++imported;
+                }
             if (imported > 0)
             {
                 refreshControlsFromProcessor();
@@ -2393,6 +2756,75 @@ void MultiSamplomaticAudioProcessorEditor::timerCallback()
     }
 }
 
+
+void MultiSamplomaticAudioProcessorEditor::spreadKeys()
+{
+    std::vector<int> chosen, roots;
+    for (int i = 0; i < MultiSamplomaticAudioProcessor::numSlots; ++i)
+        if (selectedSlots[(size_t)i] && std::atomic_load(&processor.getSlot(i).sample) != nullptr)
+        {
+            chosen.push_back(i);
+            roots.push_back(processor.getSlot(i).midiNote.load());
+        }
+    std::sort(roots.begin(), roots.end());
+    roots.erase(std::unique(roots.begin(), roots.end()), roots.end());
+    if (roots.size() < 2)
+    {
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Spread keys",
+            "Select at least two samples with different ROOT keys first.");
+        return;
+    }
+    processor.recordUndoState(); refreshUndoButtons();
+    for (const int i : chosen)
+    {
+        auto& slot = processor.getSlot(i);
+        const auto k = (size_t)(std::lower_bound(roots.begin(), roots.end(), slot.midiNote.load()) - roots.begin());
+        // Neighbours meet halfway; the outer two reach the ends of the keyboard.
+        slot.lowKey.store(k == 0 ? 0 : (roots[k - 1] + roots[k]) / 2 + 1);
+        slot.highKey.store(k + 1 == roots.size() ? 127 : (roots[k] + roots[k + 1]) / 2);
+    }
+    processor.notifyStateChanged();
+    refreshControlsFromProcessor();
+    lowKeySlider.setValue(processor.getSlot(selectedSlot).lowKey.load(), juce::dontSendNotification);
+    highKeySlider.setValue(processor.getSlot(selectedSlot).highKey.load(), juce::dontSendNotification);
+    repaint();
+}
+
+void MultiSamplomaticAudioProcessorEditor::placeSearchBox()
+{
+    // Added here so it always sits above the wide title, in every layout.
+    layoutContent.addAndMakeVisible(searchBox);
+    layoutContent.addAndMakeVisible(searchCount);
+    searchBox.toFront(false); searchCount.toFront(false);
+    searchBox.setBounds(300, 16, 170, 22);
+    searchCount.setBounds(474, 16, 74, 22);
+}
+
+void MultiSamplomaticAudioProcessorEditor::findSample(int direction)
+{
+    const auto wanted = searchBox.getText().trim();
+    if (wanted.isEmpty()) { searchCount.setText({}, juce::dontSendNotification); return; }
+    juce::Array<int> matches;
+    for (int i = 0; i < MultiSamplomaticAudioProcessor::numSlots; ++i)
+        if (processor.hasSlotBeenAssigned(i) && processor.getSampleName(i).containsIgnoreCase(wanted))
+            matches.add(i);
+    if (matches.isEmpty()) { searchCount.setText("no match", juce::dontSendNotification); return; }
+
+    int found = 0;
+    if (direction > 0)
+        while (found < matches.size() && matches[found] <= selectedSlot) ++found;
+    else if (direction < 0)
+    {
+        found = matches.size() - 1;
+        while (found >= 0 && matches[found] >= selectedSlot) --found;
+    }
+    found = (found + matches.size()) % matches.size();
+    const int slot = matches[found];
+    searchCount.setText(juce::String(found + 1) + " of " + juce::String(matches.size()), juce::dontSendNotification);
+    selectSlot(slot);
+    const int height = rowsViewport.getViewArea().getHeight();
+    rowsViewport.setViewPosition(rowsViewport.getViewPositionX(), juce::jmax(0, slot * rowHeight() - height / 2));
+}
 
 void MultiSamplomaticAudioProcessorEditor::selectSlot(int slot)
 {
@@ -2511,6 +2943,120 @@ void MultiSamplomaticAudioProcessorEditor::updateBulkSelection(int mode)
     syncSelectedRowControls();
     refreshFilterControls();
     repaint();
+}
+
+// The box beside the play mode is the voice limit in Poly and the glide time otherwise.
+void MultiSamplomaticAudioProcessorEditor::refreshPlayModeControls()
+{
+    const auto& slot = processor.getSlot(selectedSlot);
+    const int mode = slot.playMode.load();
+    playModeBox.changeItemText(4, slot.glideAlways.load() ? "Glide every note: ON" : "Glide every note: OFF");
+    playModeBox.setItemEnabled(4, mode != 0);
+    playModeBox.setSelectedId(mode + 1, juce::dontSendNotification);
+    polyphonySlider.setVisible(mode == 0);
+    glideSlider.setVisible(mode != 0);
+    if (!glideSlider.isMouseButtonDown() && !(glideSlider.hasKeyboardFocus(true) && dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr))
+        glideSlider.setValue(slot.glideMs.load(), juce::dontSendNotification);
+}
+
+namespace
+{
+// A slot's sound, without its sample, trim or place on the keyboard. Shared by every
+// open instance, so settings can be copied from one sampler to another.
+struct SlotSound
+{
+    bool filled = false;
+    float gain, pan, pitch, speed, bendRange, attack, decay, sustain, release;
+    float filterCutoff, filterResonance, envAmount, envVelocity, filterAttack, filterDecay, filterSustain, filterRelease;
+    float volumeVelocity, startVelocity, crossfade, glide;
+    int filterType, velocityCurve, polyphony, playMode, choke;
+    bool keepLength, filterOn, invertVelocity, oneShot, loop, sustainLoop, glideAlways, reverse;
+    float curves[6]; // filled after the rest
+    bool normalise;
+};
+SlotSound copiedSound; // message thread only
+
+void captureSlotSound(const MultiSamplomaticAudioProcessor::Slot& s)
+{
+    copiedSound = { true,
+        s.gain.load(), s.pan.load(), s.pitch.load(), s.speed.load(), s.bendRange.load(), s.attack.load(), s.decay.load(), s.sustain.load(), s.release.load(),
+        s.filterCutoff.load(), s.filterResonance.load(), s.filterEnvAmount.load(), s.filterEnvVelocity.load(),
+        s.filterAttack.load(), s.filterDecay.load(), s.filterSustain.load(), s.filterRelease.load(),
+        s.volumeVelocitySensitivity.load(), s.startVelocity.load(), s.loopCrossfadeMs.load(), s.glideMs.load(),
+        s.filterType.load(), s.velocityCurve.load(), s.polyphony.load(), s.playMode.load(), s.chokeGroup.load(),
+        s.keepLength.load(), s.filterEnabled.load(), s.invertVolumeVelocity.load(), s.oneShot.load(), s.loop.load(), s.sustainLoop.load(),
+        s.glideAlways.load(), s.reverse.load() };
+    int i = 0;
+    for (auto* c : { &s.attackCurve, &s.decayCurve, &s.releaseCurve, &s.filterAttackCurve, &s.filterDecayCurve, &s.filterReleaseCurve })
+        copiedSound.curves[i++] = c->load();
+    copiedSound.normalise = s.normalise.load();
+}
+}
+
+void MultiSamplomaticAudioProcessorEditor::showSlotSettingsMenu(int row)
+{
+    const auto number = juce::String(row + 1).paddedLeft('0', 2);
+    const bool several = selectedSlots[(size_t)row] && std::count(selectedSlots.begin(), selectedSlots.end(), true) > 1;
+    juce::PopupMenu menu;
+    menu.addItem(1, "Copy settings from slot " + number);
+    menu.addItem(2, several ? juce::String("Paste settings to selected slots") : "Paste settings to slot " + number, copiedSound.filled);
+    auto safe = juce::Component::SafePointer<MultiSamplomaticAudioProcessorEditor>(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&rows[(size_t)row].name), [safe, row](int result)
+    {
+        if (safe == nullptr) return;
+        if (result == 1) captureSlotSound(safe->processor.getSlot(row));
+        if (result == 2) safe->pasteSlotSettings(row);
+    });
+}
+
+// Goes to the whole selection when the clicked row is part of it, otherwise to that row only.
+void MultiSamplomaticAudioProcessorEditor::pasteSlotSettings(int row)
+{
+    if (!copiedSound.filled) return;
+    const auto& from = copiedSound;
+    processor.recordUndoState(); refreshUndoButtons();
+    const bool toSelection = selectedSlots[(size_t)row];
+    for (int i = 0; i < MultiSamplomaticAudioProcessor::numSlots; ++i)
+    {
+        if (toSelection ? !selectedSlots[(size_t)i] : i != row) continue;
+        auto& s = processor.getSlot(i);
+        processor.editSlotMixFromUI(i, false, from.gain);
+        processor.editSlotMixFromUI(i, true, from.pan);
+        processor.editSlotFilterFromUI(i, false, from.filterCutoff);
+        processor.editSlotFilterFromUI(i, true, from.filterResonance);
+        s.pitch.store(from.pitch); s.speed.store(from.speed); s.bendRange.store(from.bendRange);
+        s.attack.store(from.attack); s.decay.store(from.decay); s.sustain.store(from.sustain); s.release.store(from.release);
+        s.filterEnvAmount.store(from.envAmount); s.filterEnvVelocity.store(from.envVelocity);
+        s.filterAttack.store(from.filterAttack); s.filterDecay.store(from.filterDecay);
+        s.filterSustain.store(from.filterSustain); s.filterRelease.store(from.filterRelease);
+        s.volumeVelocitySensitivity.store(from.volumeVelocity); s.startVelocity.store(from.startVelocity);
+        s.loopCrossfadeMs.store(from.crossfade); s.glideMs.store(from.glide);
+        s.filterType.store(from.filterType); s.velocityCurve.store(from.velocityCurve);
+        s.polyphony.store(from.polyphony); s.playMode.store(from.playMode); s.chokeGroup.store(from.choke);
+        s.keepLength.store(from.keepLength); s.filterEnabled.store(from.filterOn); s.invertVolumeVelocity.store(from.invertVelocity);
+        s.oneShot.store(from.oneShot); s.loop.store(from.loop); s.sustainLoop.store(from.sustainLoop);
+        s.glideAlways.store(from.glideAlways); s.reverse.store(from.reverse);
+        int curve = 0;
+        for (auto* c : { &s.attackCurve, &s.decayCurve, &s.releaseCurve, &s.filterAttackCurve, &s.filterDecayCurve, &s.filterReleaseCurve })
+            c->store(from.curves[curve++]);
+        s.normalise.store(from.normalise);
+    }
+    refreshControlsFromProcessor();
+    adsr.repaint(); waveform.repaint();
+    processor.notifyStateChanged();
+}
+
+void MultiSamplomaticAudioProcessorEditor::updateWaveformDropHint(int x, int y, int fileCount)
+{
+    // The sample view, the envelope (either kind) or the filter graph, whichever is under the file.
+    juce::Component* over = nullptr;
+    for (juce::Component* c : { (juce::Component*)&waveform, (juce::Component*)&adsr, (juce::Component*)&filterGraph })
+        if (c->isVisible() && c->getBounds().contains(x, y)) over = c;
+    if (over == nullptr || (mapping.isVisible() && mapping.getBounds().contains(x, y))) { dropHint.setVisible(false); return; }
+    if (dropHint.getParentComponent() == nullptr) layoutContent.addChildComponent(dropHint);
+    const auto slot = juce::String(selectedSlot + 1).paddedLeft('0', 2);
+    dropHint.show(over->getBounds(), fileCount == 1 ? "Drop to load into slot " + slot
+                  : "Drop to load " + juce::String(fileCount) + " files from slot " + slot);
 }
 
 void MultiSamplomaticAudioProcessorEditor::applyToSelectedSlots(const std::function<void(MultiSamplomaticAudioProcessor::Slot&)>& fn)
@@ -2635,12 +3181,16 @@ void MultiSamplomaticAudioProcessorEditor::refreshFilterControls()
     chokeGroupBox.setSelectedId(processor.getSlot(selectedSlot).chokeGroup.load() + 1, juce::dontSendNotification);
     rrGroupBox.setSelectedId(processor.getSlot(selectedSlot).rrGroup.load() + 1, juce::dontSendNotification);
     oneShotToggle.setToggleState(processor.getSlot(selectedSlot).oneShot.load(), juce::dontSendNotification);
+    normaliseToggle.setToggleState(processor.getSlot(selectedSlot).normalise.load(), juce::dontSendNotification);
     loopToggle.setSelectedId(!processor.getSlot(selectedSlot).loop.load() ? 1 : processor.getSlot(selectedSlot).sustainLoop.load() ? 3 : 2, juce::dontSendNotification);
     loopCrossfadeSlider.setEnabled(loopToggle.getSelectedId() > 1);
     loopCrossfadeLabel.setEnabled(loopToggle.getSelectedId() > 1);
     if (!loopCrossfadeSlider.isMouseButtonDown() && !(loopCrossfadeSlider.hasKeyboardFocus(true) && dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr))
         loopCrossfadeSlider.setValue(processor.getSlot(selectedSlot).loopCrossfadeMs.load(), juce::dontSendNotification);
     polyphonySlider.setValue(processor.getSlot(selectedSlot).polyphony.load(), juce::dontSendNotification);
+    refreshPlayModeControls();
+    if (!speedSlider.isMouseButtonDown() && !(speedSlider.hasKeyboardFocus(true) && dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr))
+        speedSlider.setValue(100.0 * processor.getSlot(selectedSlot).speed.load(), juce::dontSendNotification);
     refreshPitchModeButton();
     keepLengthToggle.setToggleState(processor.getSlot(selectedSlot).keepLength.load(), juce::dontSendNotification);
     bendLabel.setText("BEND RANGE", juce::dontSendNotification);
@@ -2755,6 +3305,9 @@ void MultiSamplomaticAudioProcessorEditor::restoreStandardLayout()
 {
     studioSampleTab.setVisible(false); studioEnvelopeTab.setVisible(false); studioFilterTab.setVisible(false);
     studioCutoffLabel.setVisible(false); studioResonanceLabel.setVisible(false);
+    filterGraph.setVisible(false);
+    normaliseToggle.setVisible(false); spreadKeysButton.setVisible(false);
+    adsr.setModeButtonsShown(true);
     for (auto& s : studioFilterAdsr) s.setVisible(false);
     selectedSlotLabel.setText("WAVEFORM - SLOT " + juce::String(selectedSlot + 1).paddedLeft('0', 2) + "  |  " + processor.getSampleName(selectedSlot), juce::dontSendNotification);
     for (auto& r : rows)
@@ -2816,11 +3369,13 @@ void MultiSamplomaticAudioProcessorEditor::layoutStudio()
     redoButton.setBounds(W - 252, 15, 52, 22);
     saveKitButton.setBounds(W - 176, 15, 70, 22);
     loadKitButton.setBounds(W - 100, 15, 76, 22);
-    importFromReaperButton.setBounds(560, 47, 170, 26);
-    importMultipleFromReaperButton.setBounds(736, 47, 170, 26);
-    midiFollowToggle.setBounds(912, 47, 120, 26);
-    polyphonyLabel.setBounds(1038, 47, 64, 26);
-    polyphonySlider.setBounds(1104, 49, 42, 22);
+    importFromReaperButton.setBounds(548, 47, 146, 26);
+    importMultipleFromReaperButton.setBounds(700, 47, 130, 26);
+    midiFollowToggle.setBounds(838, 47, 118, 26);
+    playModeBox.setBounds(958, 47, 80, 26);
+    polyphonySlider.setBounds(1040, 49, 56, 22);
+    glideSlider.setBounds(1040, 49, 56, 22);
+    stopAllButton.setBounds(W - 100, 47, 76, 26);
 
     // Left panel: slot list
     headers.setText("SLOT   SAMPLE", juce::dontSendNotification);
@@ -2923,7 +3478,7 @@ void MultiSamplomaticAudioProcessorEditor::layoutStudio()
     place(viewSlider, sample, x + 216, 150, w - 216 - 236, 24);
     place(waveformSnapZero, sample, x + w - 232, 150, 112, 24);
     place(waveformAutoZoom, sample, x + w - 116, 150, 116, 24);
-    const int s0 = bottom - 148;
+    const int s0 = bottom - 178;
     place(waveform, sample, x, 178, w, juce::jmax(40, s0 - 178 - 4));
     const int half = (w - 80) / 2;
     header(6, x, s0, 46, sample);
@@ -2964,6 +3519,9 @@ void MultiSamplomaticAudioProcessorEditor::layoutStudio()
     place(velocityCurveLabel, sample, x + 174, s4, 56, 26);
     place(velocityCurveBox, sample, x + 232, s4, 98, 26);
     place(keepLengthToggle, sample, x + 346, s4, 136, 26);
+    place(speedSlider, sample, x + 490, s4 + 2, 150, 22);
+    place(normaliseToggle, sample, x, s4 + 30, 130, 26);
+    place(spreadKeysButton, sample, x + 174, s4 + 30, 156, 26);
 
     // Filter tab
     place(filterModeBox, filter, x, 150, 125, 28);
@@ -2980,7 +3538,13 @@ void MultiSamplomaticAudioProcessorEditor::layoutStudio()
     place(filterEnvAmountSlider, envelope || filter, x + 100, amountY, column - 108, 26);
     place(filterEnvVelocityLabel, envelope || filter, x + column, amountY, 100, 26);
     place(filterEnvVelocitySlider, envelope || filter, x + column + 100, amountY, column - 100, 26);
-    if (filter) place(adsr, true, x, 278, w, juce::jmax(60, bottom - 278));
+    // Filter tab: response graph on the left, filter envelope on the right.
+    adsr.setModeButtonsShown(!filter);
+    const int graphWidth = (w - 10) * 44 / 100;
+    // The envelope draws its plot inset by 8 x 6, so the graph is inset to match and both line up.
+    const int plotHeight = juce::jmax(60, bottom - 278);
+    place(filterGraph, filter, x, 284, graphWidth, plotHeight - 12);
+    if (filter) place(adsr, true, x + graphWidth + 2, 278, w - graphWidth + 6, plotHeight);
     else place(adsr, envelope, x, 150, w, juce::jmax(60, bottom - 150 - 62));
     const int quarter = w / 4;
     const int adsrY = bottom - 58;
@@ -3047,6 +3611,7 @@ void MultiSamplomaticAudioProcessorEditor::refreshUndoButtons()
 void MultiSamplomaticAudioProcessorEditor::resized()
 {
     layoutContent.setBounds(0, 0, juce::roundToInt(getWidth() / fitScale), juce::roundToInt(getHeight() / fitScale));
+    placeSearchBox();
     if (studioLayout) { layoutStudio(); return; }
     restoreStandardLayout();
     headers.setText("SLOT", juce::dontSendNotification);
@@ -3067,15 +3632,18 @@ void MultiSamplomaticAudioProcessorEditor::resized()
     redoButton.setBounds(layoutContent.getWidth() - 252, 15, 52, 22);
     saveKitButton.setBounds(layoutContent.getWidth() - 176, 15, 70, 22);
     loadKitButton.setBounds(layoutContent.getWidth() - 100, 15, 76, 22);
-    subtitle.setBounds(26, 48, 600, 24);
-    importFromReaperButton.setBounds(640, 47, 170, 26);
-    importMultipleFromReaperButton.setBounds(818, 47, 170, 26);
-    midiFollowToggle.setBounds(990, 47, 126, 26);
+    subtitle.setBounds(26, 48, 500, 24);
+    importFromReaperButton.setBounds(560, 47, 170, 26);
+    importMultipleFromReaperButton.setBounds(738, 47, 170, 26);
+    midiFollowToggle.setBounds(910, 47, 126, 26);
+    stopAllButton.setBounds(layoutContent.getWidth() - 100, 47, 76, 26);
     selectedSlotLabel.setBounds(26, 78, 326, 22);
     waveformSnapZero.setBounds(354, 78, 112, 24);
     waveformAutoZoom.setBounds(470, 78, 116, 24);
     waveform.setBounds(24, 104, layoutContent.getWidth() - 48, 154 - waveReduction);
-    zoomInButton.setBounds(590, 78, 58, 24); zoomOutButton.setBounds(652, 78, 58, 24); fitButton.setBounds(714, 78, 48, 24); viewLabel.setBounds(770, 78, 42, 24); viewSlider.setBounds(812, 78, layoutContent.getWidth() - 980, 24);
+    zoomInButton.setBounds(590, 78, 58, 24); zoomOutButton.setBounds(652, 78, 58, 24); fitButton.setBounds(714, 78, 48, 24); viewLabel.setBounds(770, 78, 42, 24); viewSlider.setBounds(812, 78, layoutContent.getWidth() - 1120, 24);
+    speedSlider.setBounds(layoutContent.getWidth() - 300, 79, 134, 22);
+    speedSlider.setVisible(true);
     keepLengthToggle.setBounds(layoutContent.getWidth() - 160, 78, 136, 24);
     adsr.setBounds(24, 262 - waveReduction, layoutContent.getWidth() - 390, 113 - adsrReduction + envelopeExtra);
     const int velocityX = layoutContent.getWidth() - 350;
@@ -3100,8 +3668,9 @@ void MultiSamplomaticAudioProcessorEditor::resized()
     pitchBendRangeSlider.setBounds(1096, 377 - reduction, 140, 28);
     pitchModeLabel.setBounds(640, 15, 82, 22);
     pitchModeButton.setBounds(724, 15, 210, 22);
-    polyphonyLabel.setBounds(1120, 47, 64, 26);
-    polyphonySlider.setBounds(1186, 49, 42, 22);
+    playModeBox.setBounds(1032, 47, 76, 26);
+    polyphonySlider.setBounds(1110, 49, 50, 22);
+    glideSlider.setBounds(1110, 49, 50, 22);
     keyZoneLabel.setBounds(26, 412 - reduction, 210, 20);
     lowKeyLabel.setBounds(238, 412 - reduction, 38, 20);
     lowKeySlider.setBounds(278, 412 - reduction, 98, 20);
@@ -3193,15 +3762,19 @@ bool MultiSamplomaticAudioProcessorEditor::isInterestedInFileDrag(const juce::St
 
 int MultiSamplomaticAudioProcessorEditor::getDropTargetSlot(int x, int y) const
 {
-    if (!rowsViewport.getBounds().contains(x, y)) return -1;
-    const int contentY = y - rowsViewport.getY() + rowsViewport.getViewPositionY();
-    const int row = contentY / rowHeight();
-    const int actualCount = processor.laneCount.load();
-    const int previewCount = (fileDragActive && dragTargetSlot >= 0)
-        ? juce::jmin(MultiSamplomaticAudioProcessor::numSlots, dragTargetSlot + dragFileCount)
-        : actualCount;
-    const int availableRows = juce::jmax(actualCount, previewCount);
-    return (row >= 0 && row < availableRows) ? row : -1;
+    const auto list = rowsViewport.getBounds();
+    if (x < list.getX() || x >= list.getRight() || y < list.getY()) return -1;
+    if (mapping.isVisible() && mapping.getBounds().contains(x, y)) return -1;
+    if (list.contains(x, y))
+    {
+        const int row = (y - list.getY() + rowsViewport.getViewPositionY()) / rowHeight();
+        if (row < processor.laneCount.load()) return row;
+    }
+    // The empty space under the list means new slots, after the last sample.
+    // (This can be numSlots when all are full, which then reports the limit.)
+    int next = MultiSamplomaticAudioProcessor::numSlots;
+    while (next > 0 && std::atomic_load(&processor.getSlot(next - 1).sample) == nullptr) --next;
+    return next;
 }
 
 void MultiSamplomaticAudioProcessorEditor::fileDragEnter(const juce::StringArray& files, int x, int y)
@@ -3213,6 +3786,7 @@ void MultiSamplomaticAudioProcessorEditor::fileDragEnter(const juce::StringArray
     dragMouseX = x;
     dragMouseY = y;
     updateMappingDrop(x, y);
+    updateWaveformDropHint(x, y, files.size());
     dragTargetSlot = getDropTargetSlot(x, y);
     dragPreviewInvalid = dragTargetSlot >= 0
         && dragFileCount > MultiSamplomaticAudioProcessor::numSlots - dragTargetSlot;
@@ -3228,6 +3802,7 @@ void MultiSamplomaticAudioProcessorEditor::fileDragMove(const juce::StringArray&
     dragMouseX = x;
     dragMouseY = y;
     updateMappingDrop(x, y);
+    updateWaveformDropHint(x, y, files.size());
     const int nextTarget = getDropTargetSlot(x, y);
     const bool nextInvalid = nextTarget >= 0
         && dragFileCount > MultiSamplomaticAudioProcessor::numSlots - nextTarget;
@@ -3242,11 +3817,33 @@ void MultiSamplomaticAudioProcessorEditor::fileDragMove(const juce::StringArray&
 void MultiSamplomaticAudioProcessorEditor::fileDragExit(const juce::StringArray&)
 {
     clearMappingDrop();
+    dropHint.setVisible(false);
     fileDragActive = false;
     dragFileCount = 0;
     dragTargetSlot = -1;
     dragPreviewInvalid = false;
     repaint();
+}
+
+// Reads a note such as C3, F#2 or Bb4 from a file name, written on its own
+// ("Piano C3.wav", "bass_F#1.wav"). Returns -1 if there is none. C4 is note 60.
+static int noteFromFileName(const juce::String& name)
+{
+    const int offsets[] { 9, 11, 0, 2, 4, 5, 7 }; // A to G
+    int result = -1;
+    for (int i = 0; i < name.length(); ++i)
+    {
+        const auto letter = juce::CharacterFunctions::toUpperCase(name[i]);
+        if (letter < 'A' || letter > 'G') continue;
+        if (i > 0 && (juce::CharacterFunctions::isLetterOrDigit(name[i - 1]) || name[i - 1] == '#')) continue;
+        int j = i + 1, accidental = 0;
+        if (name[j] == '#') { accidental = 1; ++j; }
+        else if (name[j] == 'b') { accidental = -1; ++j; }
+        if (!juce::CharacterFunctions::isDigit(name[j]) || juce::CharacterFunctions::isLetterOrDigit(name[j + 1])) continue;
+        const int note = ((int)(name[j] - '0') + 1) * 12 + offsets[letter - 'A'] + accidental;
+        if (note >= 0 && note < 128) result = note; // the last one in the name wins
+    }
+    return result;
 }
 
 bool MultiSamplomaticAudioProcessorEditor::loadUserSampleAtSlot(int slotIndex, const juce::File& file)
@@ -3256,49 +3853,28 @@ bool MultiSamplomaticAudioProcessorEditor::loadUserSampleAtSlot(int slotIndex, c
 
     if (protectMissingSlots(slotIndex, 1)) return false;
     const bool alreadyAssigned = processor.hasSlotBeenAssigned(slotIndex);
+    const bool wasEmpty = std::atomic_load(&processor.getSlot(slotIndex).sample) == nullptr;
     if (!processor.loadSample(slotIndex, file))
         return false;
 
     auto& slot = processor.getSlot(slotIndex);
-    // Replacing/refilling a lane resets sample sound controls but keeps the
-    // lane's instrument placement, output, polyphony and bend range.
+    slot.speed.store(1.0f); // a newly loaded file is not stretched
+    // A new file in a used lane keeps its sound settings. Only what belonged to the old
+    // audio starts again: trim, loop points and stretch. Clear (X) first for a fresh slot.
     if (alreadyAssigned)
     {
-        slot.reverse.store(false);
-        slot.oneShot.store(false);
-        slot.muted.store(false); slot.soloed.store(false);
-        slot.chokeGroup.store(0);
-        slot.rrGroup.store(0);
-        slot.loop.store(false);
-        slot.sustainLoop.store(false); slot.loopStart.store(0.0f); slot.loopEnd.store(1.0f);
-        slot.loopCrossfadeMs.store(0.0f);
-        slot.gain.store(1.0f);
-        slot.pan.store(0.0f);
-        slot.pitch.store(0.0f);
         slot.start.store(0.0f);
         slot.end.store(1.0f);
-        slot.volumeVelocitySensitivity.store(1.0f);
-        slot.invertVolumeVelocity.store(false);
-        slot.startVelocity.store(0.0f);
-        slot.keepLength.store(false);
-        slot.filterEnvAmount.store(0.0f); slot.filterEnvVelocity.store(0.0f);
-        slot.filterAttack.store(0.005f); slot.filterDecay.store(0.200f);
-        slot.filterSustain.store(0.0f); slot.filterRelease.store(0.200f);
-        slot.velocityCurve.store(0);
-        slot.attack.store(0.005f);
-        slot.decay.store(0.080f);
-        slot.sustain.store(0.85f);
-        slot.release.store(0.120f);
-        slot.filterEnabled.store(false);
-        slot.filterCutoff.store(12000.0f);
-        slot.filterResonance.store(0.707f);
-        slot.filterType.store(0);
+        slot.loopStart.store(0.0f); slot.loopEnd.store(1.0f);
     }
     else
     {
         slot.bendRange.store(2.0f); // a new lane starts at 2 semitones
         processor.assignNextAvailableKey(slotIndex);
     }
+    // A note in the file name sets the key of any empty slot, including one cleared with X.
+    const int named = wasEmpty ? noteFromFileName(file.getFileNameWithoutExtension()) : -1;
+    if (named >= 0) { slot.midiNote.store(named); slot.lowKey.store(named); slot.highKey.store(named); }
 
     processor.applyEmbeddedWaveLoop(slotIndex, file);
 
@@ -3371,7 +3947,12 @@ bool MultiSamplomaticAudioProcessorEditor::loadUserSamples(const juce::StringArr
     processor.recordUndoState();
     refreshUndoButtons();
     int loaded = 0;
-    for (int i = 0; i < paths.size(); ++i)
+    // Files with a note in their name go first, so the others are given keys around them.
+    std::vector<int> order((size_t)paths.size());
+    for (int i = 0; i < paths.size(); ++i) order[(size_t)i] = i;
+    std::stable_partition(order.begin(), order.end(), [&paths](int i)
+        { return noteFromFileName(juce::File(paths[i]).getFileNameWithoutExtension()) >= 0; });
+    for (const int i : order)
     {
         if (loadUserSampleAtSlot(startSlot + i, juce::File(paths[i])))
             ++loaded;
@@ -3399,6 +3980,7 @@ void MultiSamplomaticAudioProcessorEditor::filesDropped(const juce::StringArray&
     const int note = onMapping ? mapping.dropNote(mapping.getLocalPoint(&layoutContent, juce::Point<int>(x,y)).toFloat()) : -1;
     const int span = onMapping ? mapping.dropSpan(mapping.getLocalPoint(&layoutContent, juce::Point<int>(x,y)).toFloat()) : 1;
     clearMappingDrop();
+    dropHint.setVisible(false);
     fileDragActive = false;
     dragFileCount = 0;
     dragTargetSlot = -1;
@@ -3406,7 +3988,7 @@ void MultiSamplomaticAudioProcessorEditor::filesDropped(const juce::StringArray&
     repaint();
     if (files.isEmpty()) return;
     if (onMapping) { if (note >= 0) importMappingFiles(files, note, span == 128 ? 1 : span, span == 128); return; }
-    // A lane drop starts exactly there; a background drop starts at selection.
+    // A lane drop starts exactly there; the waveform and background start at the selection.
     loadUserSamples(files, target >= 0 ? target : selectedSlot);
 }
 
@@ -3437,6 +4019,87 @@ juce::Rectangle<float> MultiSamplomaticAudioProcessorEditor::MappingView::zone(i
     return { p.getX() + (s.lowKey.load() - owner.processor.mappingStart.load()) * dx, p.getY() + (127 - s.highVelocity.load()) * dy,
              (s.highKey.load() - s.lowKey.load() + 1) * dx, (s.highVelocity.load() - s.lowVelocity.load() + 1) * dy };
 }
+void MultiSamplomaticAudioProcessorEditor::MappingView::repaintIfChanged()
+{
+    // Covers everything that can change without this view knowing about it.
+    juce::uint64 state = 1469598103934665603ull;
+    auto add = [&state](juce::int64 value) { state = (state ^ (juce::uint64)value) * 1099511628211ull; };
+    auto& p = owner.processor;
+    add((juce::int64)(p.mappingStart.load() * 1000.0f)); add((juce::int64)(p.mappingSpan.load() * 1000.0f));
+    add(p.heldKeyboardNote.load());
+    for (const auto& key : p.heldMidiKeys) add(key.load());
+    for (int i = 0; i < MultiSamplomaticAudioProcessor::numSlots; ++i)
+    {
+        const auto& s = p.getSlot(i);
+        add((juce::int64)reinterpret_cast<std::uintptr_t>(std::atomic_load(&s.sample).get()));
+        add(s.lowKey.load()); add(s.highKey.load()); add(s.midiNote.load());
+        add(s.lowVelocity.load()); add(s.highVelocity.load()); add(owner.selectedSlots[(size_t)i] ? 1 : 0);
+        add((juce::int64)(s.start.load() * 1.0e6f)); add((juce::int64)(s.end.load() * 1.0e6f)); add(s.reverse.load() ? 1 : 0);
+    }
+    const bool busy = dragging() || owner.fileDragActive || owner.laneDragActive || owner.mappingDropNote >= 0;
+    if (busy || wasBusy || state != paintedState) repaint();
+    paintedState = state;
+    wasBusy = busy;
+}
+
+// Drawn from the peak table made when the file was loaded, so no audio is read here.
+void MultiSamplomaticAudioProcessorEditor::MappingView::drawThumbnail(juce::Graphics& g, int index,
+    juce::Rectangle<float> area, juce::Rectangle<float> visible) const
+{
+    const auto& slot = owner.processor.getSlot(index);
+    const auto sample = std::atomic_load(&slot.sample);
+    if (sample == nullptr || sample->peaks.empty()) return;
+    const int total = sample->audio.getNumSamples();
+    const int first = juce::jlimit(0, total - 1, (int)(total * slot.start.load()));
+    const int last = juce::jlimit(first + 1, total, (int)(total * slot.end.load()));
+    const bool reverse = slot.reverse.load();
+    constexpr int block = MultiSamplomaticAudioProcessor::SampleData::peakBlock;
+    auto peakAt = [&](int block0, int block1)
+    {
+        float peak = 0.0f;
+        for (int b = block0; b <= block1 && b < (int)sample->peaks.size(); ++b)
+            peak = juce::jmax(peak, sample->peaks[(size_t)b]);
+        return peak;
+    };
+    const float loudest = peakAt(first / block, (last - 1) / block);
+    if (loudest <= 0.0f) return;
+    const float from = juce::jmax(area.getX(), visible.getX()), to = juce::jmin(area.getRight(), visible.getRight());
+    if (to <= from) return;
+    // One smooth outline. Where several blocks share a column it takes the loudest of them;
+    // where a block is wider than a column it glides from one block's level to the next.
+    auto levelAt = [&](float x)
+    {
+        const double step = 2.0 / area.getWidth();
+        double a = juce::jlimit(0.0, 1.0, (x - area.getX()) / (double)area.getWidth());
+        if (reverse) a = 1.0 - a;
+        const double length = last - first;
+        const double centre = first + a * length, half = 0.5 * step * length;
+        if (half * 2.0 >= block)
+            return peakAt((int)(juce::jmax((double)first, centre - half) / block),
+                          (int)(juce::jmin((double)last - 1, centre + half) / block));
+        const double position = juce::jlimit((double)(first / block), (double)((last - 1) / block), centre / block - 0.5);
+        const int b0 = (int)position;
+        const float mix = (float)(position - b0);
+        const float one = peakAt(b0, b0), two = peakAt(juce::jmin(b0 + 1, (last - 1) / block), juce::jmin(b0 + 1, (last - 1) / block));
+        return one + (two - one) * mix;
+    };
+    std::vector<juce::Point<float>> top;
+    for (float x = from; ; x += 2.0f)
+    {
+        const float at = juce::jmin(x, to);
+        top.push_back({ at, juce::jmax(0.5f, 0.5f * area.getHeight() * juce::jmin(1.0f, levelAt(at) / loudest)) });
+        if (at >= to) break;
+    }
+    juce::Path outline;
+    const float middle = area.getCentreY();
+    outline.startNewSubPath(top.front().x, middle - top.front().y);
+    for (const auto& point : top) outline.lineTo(point.x, middle - point.y);
+    for (auto it = top.rbegin(); it != top.rend(); ++it) outline.lineTo(it->x, middle + it->y);
+    outline.closeSubPath();
+    g.setColour(juce::Colours::white.withAlpha(0.22f));
+    g.fillPath(outline);
+}
+
 void MultiSamplomaticAudioProcessorEditor::MappingView::paint(juce::Graphics& g)
 {
     g.fillAll(juce::Colour(0xff151c25));
@@ -3490,6 +4153,12 @@ void MultiSamplomaticAudioProcessorEditor::MappingView::paint(juce::Graphics& g)
             auto r = zone(i);
             auto c = owner.processor.isSampleMissing(i) ? juce::Colours::salmon : juce::Colour(sel ? 0xff36c7b2 : 0xff729cda);
             g.setColour(c.withAlpha(0.40f)); g.fillRect(r);
+            // A faint picture of the trimmed sample, when the zone is big enough to read it.
+            const bool thumbnail = r.getWidth() >= 40.0f && r.getHeight() >= 34.0f && !owner.processor.isSampleMissing(i);
+            if (thumbnail) {
+                const auto space = r.reduced(3.0f, 2.0f).withTrimmedTop(10.0f);
+                drawThumbnail(g, i, space.withSizeKeepingCentre(space.getWidth(), juce::jmin(space.getHeight(), 110.0f)), p);
+            }
             g.setColour(c); g.drawRect(r, sel ? 2.0f : 1.0f);
             float root = p.getX() + (owner.processor.getSlot(i).midiNote.load()+0.5f-owner.processor.mappingStart.load())*dx;
             g.setColour(juce::Colours::white); g.drawLine(root, r.getY(), root, r.getBottom(), 1.0f);
@@ -3499,7 +4168,9 @@ void MultiSamplomaticAudioProcessorEditor::MappingView::paint(juce::Graphics& g)
                     for (float y : {r.getY(), r.getBottom()})
                         g.fillRect(x - 2.0f, y - 2.0f, 4.0f, 4.0f);
             }
-            if (r.getWidth() > 35 && r.getHeight() > 13) g.drawFittedText(owner.processor.getSampleName(i), r.toNearestInt().reduced(2), juce::Justification::centred, 1);
+            g.setColour(juce::Colours::white);
+            if (r.getWidth() > 35 && r.getHeight() > 13) g.drawFittedText(owner.processor.getSampleName(i), r.toNearestInt().reduced(2),
+                thumbnail ? juce::Justification::centredTop : juce::Justification::centred, 1);
         }
     if (copyDrag && editMoved)
     {
@@ -4042,6 +4713,13 @@ void MultiSamplomaticAudioProcessorEditor::mouseDown(const juce::MouseEvent& e)
 {
     laneDragSlot=-1; laneDragActive=false;
     if (e.mods.isPopupMenu() && (e.eventComponent == this || e.eventComponent == &title)) { showLayoutMenu(); return; }
+    if (e.mods.isPopupMenu())
+        for (int i = 0; i < (int)rows.size(); ++i)
+            if ((e.eventComponent == &rows[(size_t)i].number || e.eventComponent == &rows[(size_t)i].name) && !processor.isSampleMissing(i))
+            {
+                showSlotSettingsMenu(i);
+                return;
+            }
     if (e.mods.isPopupMenu())
         for (int i = 0; i < (int)rows.size(); ++i)
             if (e.eventComponent == &rows[(size_t)i].name && processor.isSampleMissing(i))

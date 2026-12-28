@@ -44,6 +44,58 @@ private:
     float dragStartValue = 0.0f;
 };
 
+// The filter's response, drawn for the Studio Filter tab. Drag across for cutoff and up or
+// down for resonance. Based on the filter graph in Maciej Czub's (maciejczub) interface.
+class MultiSamplomaticFilterGraph final : public juce::Component
+{
+public:
+    struct State { double cutoff = 12000.0, resonance = 0.707, sampleRate = 48000.0; int type = 0; bool on = false; };
+    MultiSamplomaticFilterGraph(MultiSamplomaticFineSlider& cutoffSlider, MultiSamplomaticFineSlider& resonanceSlider)
+        : cutoff(cutoffSlider), resonance(resonanceSlider) { setMouseCursor(juce::MouseCursor::UpDownLeftRightResizeCursor); }
+    std::function<State()> getState;
+    std::function<void()> onBeginEdit, onTurnOn;
+    std::function<void(bool)> onControllerMenu; // true: resonance
+    void refreshIfChanged();
+    void paint(juce::Graphics&) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseDoubleClick(const juce::MouseEvent&) override;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseExit(const juce::MouseEvent&) override { editing = false; }
+private:
+    static double decibels(const State&, double frequency);
+    void beginEdit();
+    MultiSamplomaticFineSlider &cutoff, &resonance;
+    State painted;
+    bool editing = false, fine = false;
+    juce::Point<float> last;
+    double cutoffAt = 0.0, resonanceAt = 0.0; // slider positions, 0..1
+};
+
+// Laid over the sample or envelope view while a file is dragged there.
+class MultiSamplomaticDropHint final : public juce::Component
+{
+public:
+    MultiSamplomaticDropHint() { setInterceptsMouseClicks(false, false); }
+    void show(juce::Rectangle<int> area, const juce::String& message)
+    {
+        if (message != text) { text = message; repaint(); }
+        setBounds(area);
+        setVisible(true);
+        toFront(false);
+    }
+    void paint(juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced(2.0f);
+        g.setColour(juce::Colour(0xaa087c70)); g.fillRoundedRectangle(area, 8.0f);
+        g.setColour(juce::Colour(0xff36c7b2)); g.drawRoundedRectangle(area, 8.0f, 2.0f);
+        g.setColour(juce::Colours::white); g.setFont(juce::Font(15.0f, juce::Font::bold));
+        g.drawText(text, getLocalBounds(), juce::Justification::centred);
+    }
+private:
+    juce::String text;
+};
+
 class MultiSamplomaticWaveformComponent final : public juce::Component, private juce::Timer
 {
 public:
@@ -102,6 +154,8 @@ public:
     void resized() override;
     void setFilterMode(bool shouldShowFilter);
     bool isFilterMode() const { return filterMode; }
+    // The Studio Filter tab is narrow and only ever shows the filter envelope.
+    void setModeButtonsShown(bool shown) { volumeButton.setVisible(shown); filterButton.setVisible(shown); repaint(); }
     std::function<void()> onModeChanged;
     // Slot, A, D, S, R, then which of those four moved (bits 1, 2, 4, 8).
     std::function<void(int, float, float, float, float, int)> onFilterEnvelopeChanged;
@@ -119,7 +173,10 @@ public:
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
+    void mouseMove(const juce::MouseEvent&) override;
     std::function<void(int, float, float, float, float)> onEnvelopeChanged;
+    // Slot, which line (0 attack, 1 decay, 2 release) and its new bend.
+    std::function<void(int, int, float)> onCurveChanged;
     std::function<void()> onBeginEdit;
 private:
     MultiSamplomaticAudioProcessor& processor;
@@ -128,13 +185,17 @@ private:
     juce::TextButton volumeButton { "VOLUME" }, filterButton { "FILTER" };
     struct Times { std::atomic<float>& attack; std::atomic<float>& decay; std::atomic<float>& sustain; std::atomic<float>& release; };
     Times shownEnvelope() const;
+    std::atomic<float>& shownCurve(int line) const; // 0 attack, 1 decay, 2 release
+    float shownLevelAt(float seconds) const;        // height of the envelope line, 0 to 1
+    float dragCurve = 0.0f;
     bool editRecorded = false;
-    int dragPoint = 0; // 1 attack, 2 decay/sustain, 3 release, 4 note-off
+    int dragPoint = 0; // 1 attack, 2 decay/sustain, 3 release, 4 note-off, 5 sustain line, 6-8 attack/decay/release line
+    int pointAt(juce::Point<float>) const; // what a drag from here would move
     float zoom = 1.0f, manualNoteOff = -1.0f;
     double dragSpan = 0.0;
     juce::Point<float> lastDrag;
     float dragAttack = 0.0f, dragDecay = 0.0f, dragSustain = 0.0f, dragRelease = 0.0f, dragNoteOff = 0.0f;
-    std::array<double, 21> lastDrawn {};
+    std::array<double, 27> lastDrawn {};
     double playbackSpeed() const;
     double sampleSeconds() const;
     double visibleSeconds() const;
@@ -156,13 +217,14 @@ private:
     float fitScale = 1.0f;
     bool compactLayout = true;
     // Studio layout: compact slot list on the left, tabbed editor on the right.
-    bool studioLayout = false;
+    bool studioLayout = true;
     bool studioMappingExpanded = false;
     int studioTab = 1; // 0 sample, 1 envelope, 2 filter
     juce::TextButton studioSampleTab { "SAMPLE" }, studioEnvelopeTab { "ENVELOPE" }, studioFilterTab { "FILTER" };
     // A/D/S/R boxes used in place of the volume ones while the filter envelope is shown.
     std::array<MultiSamplomaticFineSlider, 4> studioFilterAdsr;
     juce::Label studioCutoffLabel, studioResonanceLabel;
+    MultiSamplomaticFilterGraph filterGraph { filterCutoffSlider, filterResonanceSlider };
     int rowHeight() const { return studioLayout ? 34 : 37; }
     void layoutStudio();
     void restoreStandardLayout();
@@ -238,6 +300,8 @@ private:
         void fit();
         void follow();
         void syncNavigation();
+        void drawThumbnail(juce::Graphics&, int slot, juce::Rectangle<float> area, juce::Rectangle<float> visible) const;
+        void repaintIfChanged();
         int dropNote(juce::Point<float>) const;
         int dropSpan(juce::Point<float>) const;
         void scrollDrop(juce::Point<float>);
@@ -253,6 +317,8 @@ private:
         MultiSamplomaticAudioProcessorEditor& owner;
         juce::Rectangle<float> plot() const;
         juce::Rectangle<float> zone(int) const;
+        juce::uint64 paintedState = 0;
+        bool wasBusy = false;
         bool keyboardHeld = false;
         int keyboardNote = -1;
         bool playKeyboardAt(juce::Point<float>);
@@ -331,10 +397,24 @@ private:
     MultiSamplomaticFineSlider loopCrossfadeSlider;
     juce::ToggleButton filterEnable { "FILTER" };
     juce::ToggleButton midiFollowToggle { "MIDI FOLLOW" };
+    juce::TextButton stopAllButton { "STOP ALL" };
+    juce::TextEditor searchBox;
+    juce::Label searchCount;
+    void findSample(int direction); // 0 = first match, 1 = next, -1 = previous
+    void placeSearchBox();
+    juce::ToggleButton normaliseToggle { "NORMALISE" };
+    juce::TextButton spreadKeysButton { "SPREAD KEYS" };
+    void spreadKeys();
     unsigned int lastSeenMidiTriggerSerial = 0;
     MultiSamplomaticFineSlider pitchBendRangeSlider, lowKeySlider, highKeySlider, lowVelocitySlider, highVelocitySlider;
     juce::Label lowVelocityLabel, highVelocityLabel;
-    MultiSamplomaticFineSlider polyphonySlider;
+    MultiSamplomaticFineSlider polyphonySlider, glideSlider, speedSlider;
+    juce::ComboBox playModeBox; // Poly, Mono, Legato for the selected slots
+    void refreshPlayModeControls();
+    void updateWaveformDropHint(int x, int y, int fileCount);
+    MultiSamplomaticDropHint dropHint;
+    void showSlotSettingsMenu(int row);
+    void pasteSlotSettings(int row);
     juce::ComboBox filterModeBox, filterTypeBox;
     juce::ToggleButton keepLengthToggle { "KEEP LENGTH" };
     juce::Label pitchModeLabel;
